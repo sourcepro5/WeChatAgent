@@ -18,9 +18,7 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
   async function page() {
     let catalog;
     try {
-      catalog = await api(
-        '/api/dsh-catalog' + (typeof key === 'string' ? '?conversationKey=' + encodeURIComponent(key) : ''),
-      );
+      catalog = await api('/api/dsh-catalog');
     } catch {}
     const assigned = keys().filter(key => {
       const a = state.config.wechat.dshAccess?.chats?.[key];
@@ -48,7 +46,7 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
       },
     });
     const results = await Promise.allSettled([
-      api('/api/config'),
+      api('/api/chat-targets'),
       api('/api/dsh-catalog' + (typeof key === 'string' ? '?conversationKey=' + encodeURIComponent(key) : '')),
     ]);
     if (!current()) return;
@@ -75,7 +73,8 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
       if (!same(before.settings[field], draft.settings[field])) initial.settings[field] = draft.settings[field];
     let selected = structuredClone(initial.access),
       form,
-      viewMode = initial.settings.workMode;
+      viewMode = initial.settings.workMode,
+      closeDestination;
     const modeDrafts = {};
     const options = (items, value) =>
       items
@@ -97,8 +96,8 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
         ['assistant', '助手模式'],
       ],
       settings.workMode,
-      '两种模式各自保留 DSH 上下文，切回即可继续原历史。按本聊天的能力配置执行任务；群聊默认唤醒后执行。审批方式可在能力与权限中选择。',
-    )}<div id="chat-assistant-access" class="field full" ${settings.workMode === 'assistant' ? '' : 'hidden'}>${key.includes(':group:') ? `<div class="switch-row"><div><strong>群友聊天与管理员任务</strong><p>所有群友都能按本群回复方式聊天；只有指定管理员能调用工具、技能、联网、文件和任务控制。两种通道独立保存上下文。</p></div><span hidden><input type="checkbox" id="chat-adminOnly" ${settings.adminOnly ? 'checked' : ''} disabled></span></div>` : '<p>私聊助手仅允许指定管理员使用。</p>'}<div class="switch-row"><div><label for="chat-fileTransfer">微信文件收发</label><p>允许当前聊天接收文件并回传当前 DSH 工作区中的成果，单个文件最多 50 MB。电脑微信需已下载完整文件；文件内容不会自动执行。</p></div><label class="switch-control"><input type="checkbox" role="switch" id="chat-fileTransfer" ${settings.fileTransfer ? 'checked' : ''}><span class="switch-track"></span></label></div><p id="chat-admin-notice" class="card-description" role="status"></p><a class="text-link" id="chat-admin-settings" href="#settings/assistant">在助手设置中管理管理员名单</a></div>${select('persona', '人格', [['', `跟随默认（${saved.config.persona.default}）`], ...state.roles.map(role => [role.name, role.name])], settings.persona ?? '', '人格在 WeChatAgent 管理；更改后需重启服务。')}${
+      '两种模式各自保留 DSH 会话。助手任务按本聊天的工具授权执行，审批方式可在高级设置中调整。',
+    )}${select('persona', '人格', [['', `跟随默认（${saved.config.persona.default}）`], ...state.roles.map(role => [role.name, role.name])], settings.persona ?? '', '人格在 WeChatAgent 管理；更改后需重启服务。')}${
       key.includes(':group:')
         ? select(
             'mode',
@@ -143,8 +142,53 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
       ],
       settings.proactive ? 'on' : 'off',
       `总开关当前${w.proactive?.enabled ? '开启' : '关闭'}，还需符合回复设置中的时间与间隔。`,
-    )}<div class="field"><label for="chat-context">上下文压缩阈值 / token</label><input id="chat-context" data-chat-field="context" type="number" min="0" max="2000000" step="1" value="${settings.context ?? ''}" placeholder="继承 ${w.context?.maxTokens ?? 100000}"><small>留空继承默认，0 关闭；启用值至少 4,000。总开关当前${w.context?.enabled ? '开启' : '关闭'}。</small></div></div>`;
-    const body = `<form id="chat-settings-form" novalidate><p class="conversation-identity"><span class="status-tag ok">${key.includes(':group:') ? '群聊' : '好友'}</span><span class="mono">ID ${esc(key.split(':').at(-1))}</span><span>设置仅用于此聊天，重新初始化上下文后仍保留。</span></p><div class="conversation-tabs" role="tablist" aria-label="会话设置类别"><button type="button" role="tab" id="chat-tab-settings" aria-controls="chat-panel-settings" data-chat-tab="settings">基本设置</button><button type="button" role="tab" id="chat-tab-access" aria-controls="chat-panel-access" data-chat-tab="access">能力与权限 <span id="chat-access-count"></span></button></div><div class="conversation-scroll"><section id="chat-panel-settings" role="tabpanel" aria-labelledby="chat-tab-settings">${settingsPanel}</section><section id="chat-panel-access" role="tabpanel" aria-labelledby="chat-tab-access"><p class="modal-description">技能提供任务说明；工具按 DSH 真实插件名称分组，实际操作需勾选组内的具体工具。先保存助手模式并初始化会话，再刷新清单以选择文件、终端等工具。可选择使用 DSH 可用能力，或保留逐项授权。助手模式会按管理员开关和真实发送者核验权限；关闭群管理员模式后，群成员可使用本群授权能力。原生权限与审批继续生效。</p><div id="assistant-capability-profile" class="form-grid" ${settings.workMode === 'assistant' ? '' : 'hidden'}><div class="field full"><label for="chat-native-preset">DSH 任务预设</label><select id="chat-native-preset">${[...new Map([['wechat-assistant', { id: 'wechat-assistant', name: '微信助手（默认）' }], ...(catalog?.presets ?? []).map(item => [item.id, item]), ...(selected.preset ? [[selected.preset, { id: selected.preset, name: selected.preset }]] : [])]).values()].map(item => '<option value="' + esc(item.id) + '" ' + ((selected.preset ?? 'wechat-assistant') === item.id ? 'selected' : '') + '>' + esc(item.name) + '</option>').join('')} </select><small>选用 DSH 已安装的任务预设，例如 standard。更改后会建立保留历史的续接会话，旧会话归档；所有工具仍经过本聊天权限检查。</small></div><div class="field full"><label for="chat-access-mode">助手能力配置</label><select id="chat-access-mode"><option value="custom" ${selected.mode !== 'native' ? 'selected' : ''}>逐项授权（保留当前勾选）</option><option value="native" ${selected.mode === 'native' ? 'selected' : ''}>使用 DSH 可用能力</option></select><small>使用当前助手 Agent 能访问的 DSH 工具与技能；以后新安装的能力也会随 DSH 更新。原生权限与审批继续生效，纯界面插件不属于可执行工具。</small></div><div class="field"><label for="chat-task-timeout">任务时限（分钟）</label><input id="chat-task-timeout" type="number" min="5" max="120" value="${selected.timeoutMinutes ?? 30}"></div><div class="field"><label for="chat-tool-limit">工具调用上限</label><input id="chat-tool-limit" type="number" min="10" max="1000" value="${selected.toolLimit ?? 200}"></div><div class="field full"><label><input id="chat-remote-approval" type="checkbox" ${selected.remoteApproval ? 'checked' : ''}>允许指定管理员通过微信确认原生审批</label><small>每次审批展示具体操作，回复一次性编号确认；默认仍在 DSH 本机审批。过期、撤权或无法完整展示的操作不会获得微信批准。</small></div><p class="card-description full">微信命令：助手帮助、助手能力、任务列表、任务状态、取消任务、继续任务、工作区列表。状态和取消不会排在模型任务之后。</p></div><div class="capability-toolbar"><input id="chat-capability-search" type="search" aria-label="搜索插件、技能或工具" placeholder="搜索插件、技能或工具"><label><input type="checkbox" id="chat-selected-only">仅看已选</label><button type="button" class="button small" id="chat-catalog-refresh">刷新清单</button></div><p id="chat-catalog-status" class="card-description" role="status"></p><div id="chat-capability-options"></div><p id="chat-capability-empty" class="empty-state" hidden>没有匹配的技能或工具，试试其他关键词。</p></section></div><div class="conversation-footer"><p id="chat-save-error" class="extension-error" role="alert" hidden></p><div id="chat-discard-prompt" class="notice" hidden><span>此会话有未保存的修改。</span><button class="button small" type="button" id="chat-keep-editing">继续编辑</button><button class="button small" type="button" id="chat-discard">放弃修改</button></div><div class="conversation-save-row"><span id="chat-save-state" class="subtle" role="status"></span><div class="button-row"><button class="button" type="button" data-close>取消</button><button class="button primary" type="submit">保存此会话</button></div></div></div></form>`;
+    )}<div class="field"><label for="chat-context">上下文压缩阈值 / token</label><input id="chat-context" data-chat-field="context" type="number" min="0" max="2000000" step="1" value="${settings.context ?? ''}" placeholder="继承 ${w.context?.maxTokens ?? 100000}"><small>留空继承默认，0 关闭；启用值至少 4,000。总开关当前${w.context?.enabled ? '开启' : '关闭'}。</small></div></div>
+    <div id="chat-assistant-access" class="assistant-access-row" ${settings.workMode === 'assistant' ? '' : 'hidden'}>
+      ${key.includes(':group:') ? `<input type="checkbox" id="chat-adminOnly" ${settings.adminOnly ? 'checked' : ''} hidden disabled>` : ''}
+      <span id="chat-admin-notice" class="subtle" role="status"></span>
+      <a class="text-link" id="chat-admin-settings" href="#settings/assistant">在助手设置中管理管理员名单 ${icon('arrow')}</a>
+    </div>`;
+    const assistantFields = `
+      <div class="field">
+        <label for="chat-native-preset">DSH 任务预设</label>
+        <select id="chat-native-preset"></select>
+        <small>决定助手启动时加载的工具和规则。更换后会建立续接会话，保留聊天历史。</small>
+      </div>
+      <div class="field">
+        <label for="chat-access-mode">能力授权方式</label>
+        <select id="chat-access-mode">
+          <option value="custom" ${selected.mode !== 'native' ? 'selected' : ''}>逐项勾选</option>
+          <option value="native" ${selected.mode === 'native' ? 'selected' : ''}>跟随 DSH</option>
+        </select>
+        <small>跟随 DSH 会使用所选预设的可用能力，包括以后新增的能力。实际操作按 DSH 设置审批。</small>
+      </div>
+      <div class="field">
+        <label for="chat-task-timeout">任务时限（分钟）</label>
+        <input id="chat-task-timeout" type="number" min="5" max="120" value="${selected.timeoutMinutes ?? 30}">
+      </div>
+      <div class="field">
+        <label for="chat-tool-limit">工具调用上限</label>
+        <input id="chat-tool-limit" type="number" min="10" max="1000" value="${selected.toolLimit ?? 200}">
+      </div>
+      <div class="field full">
+        <label><input id="chat-remote-approval" type="checkbox" ${selected.remoteApproval ? 'checked' : ''}>允许管理员在微信确认 DSH 审批</label>
+        <small>按具体操作逐次审批。默认在电脑端确认。</small>
+      </div>`;
+    const body = `<form id="chat-settings-form" novalidate>
+      <p class="conversation-identity"><span class="status-tag ok">${key.includes(':group:') ? '群聊' : '好友'}</span><span class="mono">ID ${esc(key.split(':').at(-1))}</span><span>设置仅用于此聊天，重新初始化上下文后仍保留。</span></p>
+      <div class="conversation-tabs" role="tablist" aria-label="会话设置类别"><button type="button" role="tab" id="chat-tab-settings" aria-controls="chat-panel-settings" data-chat-tab="settings">基本设置</button><button type="button" role="tab" id="chat-tab-access" aria-controls="chat-panel-access" data-chat-tab="access">能力与权限 <span id="chat-access-count"></span></button></div>
+      <div class="conversation-scroll">
+        <section id="chat-panel-settings" role="tabpanel" aria-labelledby="chat-tab-settings">${settingsPanel}</section>
+        <section id="chat-panel-access" role="tabpanel" aria-labelledby="chat-tab-access">
+          ${assistantFields}
+          <div class="capability-toolbar"><input id="chat-capability-search" type="search" aria-label="搜索插件、技能或工具" placeholder="搜索插件、技能或工具"><label><input type="checkbox" id="chat-selected-only">仅看已选</label><button type="button" class="button small" id="chat-catalog-refresh">刷新清单</button></div>
+          <p id="chat-catalog-status" class="card-description" role="status"></p>
+          <div id="chat-capability-options"></div>
+          <p id="chat-capability-empty" class="empty-state" hidden>没有匹配的技能或工具，试试其他关键词。</p>
+        </section>
+      </div>
+      <div class="conversation-footer"><p id="chat-save-error" class="extension-error" role="alert" hidden></p><div id="chat-discard-prompt" class="notice" hidden><span>此会话有未保存的修改。</span><button class="button small" type="button" id="chat-keep-editing">继续编辑</button><button class="button small" type="button" id="chat-discard">放弃修改</button></div><div class="conversation-save-row"><span id="chat-save-state" class="subtle" role="status"></span><div class="button-row"><button class="button" type="button" data-close>取消</button><button class="button primary" type="submit">保存此会话</button></div></div></div>
+    </form>`;
     modal(`会话设置 · ${nameOf(key)}`, body, {
       className: 'conversation-modal',
       beforeClose: () => {
@@ -163,11 +207,13 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
     active = session;
     form = document.querySelector('#chat-settings-form');
     const tabList = form.querySelector('[role=tablist]'),
-      advanced = document.createElement('section');
+      advanced = document.createElement('section'),
+      advancedFields = document.createElement('div');
     advanced.id = 'chat-panel-advanced';
     advanced.setAttribute('role', 'tabpanel');
     advanced.setAttribute('aria-labelledby', 'chat-tab-advanced');
-    advanced.innerHTML = '<p class="modal-description">上下文阈值仅用于此聊天；助手任务限额不会改变 DSH 原生权限。</p>';
+    advancedFields.className = 'form-grid';
+    advanced.append(advancedFields);
     const advancedTab = document.createElement('button');
     advancedTab.type = 'button';
     advancedTab.id = 'chat-tab-advanced';
@@ -177,28 +223,26 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
     advancedTab.textContent = '高级';
     tabList.append(advancedTab);
     form.querySelector('.conversation-scroll').append(advanced);
-    for (const id of ['chat-context', 'chat-task-timeout', 'chat-tool-limit']) {
+    for (const id of [
+      'chat-context',
+      'chat-native-preset',
+      'chat-access-mode',
+      'chat-task-timeout',
+      'chat-tool-limit',
+      'chat-remote-approval',
+    ]) {
       const input = form.querySelector('#' + id),
         field = input.closest('.field');
       if (id !== 'chat-context') field.dataset.assistantAdvanced = '';
-      advanced.append(field);
+      advancedFields.append(field);
     }
-    const accessPanel = form.querySelector('#chat-panel-access'),
-      capabilityFields = document.createElement('div');
-    capabilityFields.className = 'form-grid';
-    for (const id of ['chat-stickers', 'chat-search'])
-      capabilityFields.append(form.querySelector('#' + id).closest('.field'));
-    accessPanel.prepend(capabilityFields);
-    accessPanel.prepend(form.querySelector('#chat-assistant-access'));
     const identity = form.querySelector('.conversation-identity .mono');
     if (identity) advanced.append(identity);
-    form.querySelector('#chat-admin-settings').href = '#settings/assistant';
     const read = () => ({
       settings: {
         persona: form.querySelector('#chat-persona').value === '' ? null : form.querySelector('#chat-persona').value,
         workMode: form.querySelector('#chat-workMode').value,
         adminOnly: key.includes(':group:') ? form.querySelector('#chat-adminOnly').checked : true,
-        fileTransfer: form.querySelector('#chat-fileTransfer').checked,
         mode: key.includes(':group:')
           ? form.querySelector('#chat-mode').value === 'inherit'
             ? null
@@ -224,34 +268,28 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
     function paint() {
       const proactive = form.querySelector('#chat-proactive'),
         assistant = form.querySelector('#chat-workMode').value === 'assistant';
-      proactive.disabled = session.saving || assistant;
-      proactive.closest('.field').hidden = assistant;
-      for (const field of form.querySelectorAll('[data-assistant-advanced]')) field.hidden = !assistant;
+      proactive.disabled = session.saving;
+      for (const field of form.querySelectorAll('[data-assistant-advanced]')) {
+        field.hidden = !assistant;
+        field.querySelector('input,select').disabled = session.saving || !assistant;
+      }
       proactive.parentElement.querySelector('small').textContent = assistant
-        ? '助手模式不会主动执行任务；主动聊天仅在聊天模式生效。'
+        ? `按定时计划发起无工具聊天，私聊需对方在助手管理员名单中。总开关当前${w.proactive?.enabled ? '开启' : '关闭'}。`
         : `总开关当前${w.proactive?.enabled ? '开启' : '关闭'}，还需符合回复设置中的时间与间隔。`;
-      form.querySelector('#assistant-capability-profile').hidden = !assistant;
       const inherited = assistant && selected.mode === 'native';
       for (const input of form.querySelectorAll('[data-dsh-kind]')) input.disabled = session.saving || inherited;
-      form.querySelector('#chat-capability-options').hidden = inherited;
-      form.querySelector('#chat-capability-search').hidden = inherited;
-      form.querySelector('#chat-selected-only').parentElement.hidden = inherited;
-      if (inherited) {
-        form.querySelector('#chat-capability-empty').hidden = true;
-        form.querySelector('#chat-catalog-status').textContent =
-          '使用所选 DSH 预设当前可用的工具与技能，执行时仍检查原生权限。原先逐项勾选的列表已保留，切回逐项授权即可继续使用。';
-      }
       const accessPanel = form.querySelector('#chat-assistant-access');
       accessPanel.hidden = !assistant;
-      form.querySelector('#chat-fileTransfer').disabled = session.saving || !assistant;
       const adminSwitch = form.querySelector('#chat-adminOnly');
       if (adminSwitch) adminSwitch.disabled = true;
       const admins = w.assistant?.administrators ?? [];
-      form.querySelector('#chat-admin-notice').textContent = admins.length
-        ? '当前账号已指定 ' + admins.length + ' 位管理员；群友聊天不受管理员名单限制，执行权限仅属于管理员。'
-        : key.includes(':group:')
-          ? '尚未指定管理员。群友仍可聊天，但无人可执行任务；请到助手设置添加管理员。'
-          : '尚未指定管理员，私聊助手暂不可用；请到助手设置添加管理员。';
+      form.querySelector('#chat-admin-notice').textContent = key.includes(':group:')
+        ? admins.length
+          ? `已指定 ${admins.length} 位助手管理员。助手任务由管理员发起。`
+          : '尚未指定助手管理员。'
+        : admins.includes(key.slice('wechat:private:'.length))
+          ? '此好友已获助手授权。'
+          : '此好友尚未获得助手授权。';
       const changed = dirty();
       button.disabled = session.saving || session.refreshing || !changed;
       button.textContent = session.saving ? '正在保存…' : '保存此会话';
@@ -262,13 +300,15 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
           : '此会话设置已保存';
       form.querySelector('#chat-access-count').textContent = inherited
         ? 'DSH'
-        : selected.skills.length + selected.tools.length;
+        : form.querySelectorAll('[data-dsh-kind]:checked').length;
     }
     function filter() {
       filterCatalogOptions(form);
     }
     function paintCatalog() {
       const presetSelect = form.querySelector('#chat-native-preset');
+      const inherited = viewMode === 'assistant' && selected.mode === 'native';
+      const currentCatalog = viewMode === original.settings.workMode ? catalog : null;
       presetSelect.innerHTML = [
         ...new Map([
           ['wechat-assistant', { id: 'wechat-assistant', name: '微信助手（默认）' }],
@@ -290,17 +330,18 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
         )
         .join('');
       form.querySelector('#chat-catalog-status').textContent = !catalog
-        ? 'DSH 未连接，已有授权保留；暂时无法读取插件名称和新能力。'
-        : catalog.apiVersion < 2
-          ? '工具清单已连接；重启 DSH 后可加载真实插件名称与来源分组。'
-          : catalog.metadataAvailable
-            ? '插件名称来自 DSH；按真实来源分组，勾选工具后还需保存。'
-            : '工具清单已连接；DSH 插件名称服务暂不可用，来源无法确认的工具会单独显示。';
+        ? 'DSH 未连接。可查看已保存的授权。'
+        : !currentCatalog
+          ? '保存工作模式后会更新该模式的工具清单。'
+          : inherited
+            ? '当前跟随 DSH 授权。在「高级」切换为逐项勾选，可自行选择。'
+            : '勾选需要的能力，再保存此会话。';
       form.querySelector('#chat-capability-options').innerHTML = renderCatalogOptions(
-        catalog,
+        currentCatalog,
         selected,
-        original.access,
+        chatSettingsSnapshot(saved.config, key, viewMode).access,
         esc,
+        { inherited },
       );
       filter();
       paint();
@@ -323,7 +364,7 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
         for (const [name, value] of Object.entries(next.settings)) {
           const field = form.querySelector('#chat-' + name);
           if (!field) continue;
-          if (['adminOnly', 'fileTransfer'].includes(name)) {
+          if (name === 'adminOnly') {
             field.checked = value;
             continue;
           }
@@ -351,7 +392,6 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
         form.querySelector('#chat-remote-approval').checked = selected.remoteApproval === true;
         form.querySelector('#chat-task-timeout').value = selected.timeoutMinutes ?? 30;
         form.querySelector('#chat-tool-limit').value = selected.toolLimit ?? 200;
-        catalog = null;
         paintCatalog();
       }
       if (
@@ -384,15 +424,18 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
         };
         if (value === fallback[field] && !Object.hasOwn(initial.access, field)) delete selected[field];
         else selected[field] = value;
+        if (field === 'mode') paintCatalog();
       }
       if (event.target.matches('#chat-capability-search,#chat-selected-only')) filter();
-      if (event.target.dataset.dshKind) {
+      if (event.target.dataset.dshKind && !event.target.disabled) {
         const kind = event.target.dataset.dshKind,
           name = event.target.value;
         selected[kind] = event.target.checked
           ? [...selected[kind], name]
           : selected[kind].filter(value => value !== name);
-        form.querySelector(`[data-kind-count="${kind}"]`).textContent = selected[kind].length;
+        form.querySelector(`[data-kind-count="${kind}"]`).textContent = form.querySelectorAll(
+          `[data-dsh-kind="${kind}"]:checked`,
+        ).length;
         filter();
       }
       const context = form.querySelector('#chat-context'),
@@ -402,6 +445,7 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
           ? '填 0 关闭，或输入至少 4,000 token；留空继承默认。'
           : '',
       );
+      closeDestination = undefined;
       form.querySelector('#chat-discard-prompt').hidden = true;
       paint();
     });
@@ -425,15 +469,20 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
       }
     });
     form.querySelector('#chat-keep-editing').addEventListener('click', () => {
+      closeDestination = undefined;
       form.querySelector('#chat-discard-prompt').hidden = true;
       form.querySelector(`[data-chat-tab="${session.tab}"]`).focus();
     });
     form.querySelector('#chat-admin-settings').addEventListener('click', event => {
       event.preventDefault();
-      if (closeModal() !== false && !document.querySelector('#chat-settings-form'))
-        location.hash = 'settings/assistant';
+      if (session.saving) return;
+      closeDestination = event.currentTarget.hash;
+      if (closeModal()) location.hash = closeDestination;
     });
-    form.querySelector('#chat-discard').addEventListener('click', () => closeModal({ force: true }));
+    form.querySelector('#chat-discard').addEventListener('click', () => {
+      closeModal({ force: true });
+      if (closeDestination) location.hash = closeDestination;
+    });
     form.querySelector('#chat-catalog-refresh').addEventListener('click', async event => {
       if (session.saving) return;
       const refresh = event.currentTarget;
@@ -471,7 +520,12 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
         if (payload.settings.workMode !== 'assistant')
           for (const field of ['mode', 'preset', 'remoteApproval', 'timeoutMinutes', 'toolLimit'])
             delete payload.access[field];
-        const result = await api('/api/chat-settings', { revision: saved.revision, key, ...payload });
+        const result = await api('/api/chat-settings', {
+          account: saved.account,
+          revision: saved.revision,
+          key,
+          ...payload,
+        });
         if (!current()) return;
         onSave(result, key);
         closeModal({ force: true });
