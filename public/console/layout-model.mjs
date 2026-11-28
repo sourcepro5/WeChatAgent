@@ -1,3 +1,5 @@
+import { activeChatWorkMode, proactiveChatField } from './conversation-settings.mjs';
+
 export const MAIN_PAGES = ['overview', 'chats', 'roles', 'extensions', 'stickers', 'memory', 'settings'];
 export const SETTINGS_SECTIONS = {
   chat: '聊天默认值',
@@ -15,11 +17,18 @@ export const STICKER_SECTIONS = {
   sources: '来源与搜索',
   sending: '发送设置',
 };
-// 后两项是设置页而非能力分类，名称避免与能力目录里的分类（联网与阅读、DSH 插件）重复
-export const CAPABILITY_SECTIONS = { catalog: '能力目录', network: '联网默认设置', dsh: 'DSH 技能与工具' };
+export const CAPABILITY_SECTIONS = {
+  catalog: '能力目录',
+  voice: '语音服务',
+  network: '联网默认设置',
+  dsh: 'DSH 技能与工具',
+};
 // 保存后立即生效的 wechat 配置分区（服务器对比时忽略这些分区，其余改动需重启服务）。
 // 服务器判断是否需要重启与页面上的"需重启"标记共用这一份列表。
 export const LIVE_WECHAT_SECTIONS = [
+  'whitelist',
+  'rosterGrants',
+  'rosterStarts',
   'fishNotebook',
   'replyLayout',
   'stickers',
@@ -28,18 +37,29 @@ export const LIVE_WECHAT_SECTIONS = [
   'proactive',
   'context',
   'chatModes',
+  'groupWakeEpochs',
   'dshAccess',
   'memeLibrary',
   'assistant',
 ];
+// The sender reads these preferences for each desktop request. A change does
+// not require a service restart or change the entry mode halfway through text.
+export const LIVE_INPUT_FIELDS = ['paused', 'controlMode', 'typeText', 'offscreen', 'voiceCable'];
 export const requiresRestart = path =>
-  path !== 'input.paused' && !LIVE_WECHAT_SECTIONS.some(section => path === 'wechat.' + section || path.startsWith('wechat.' + section + '.'));
+  !LIVE_INPUT_FIELDS.some(field => path === 'input.' + field) &&
+  path !== 'runtime.localSpeech' &&
+  !path.startsWith('runtime.localSpeech.') &&
+  !LIVE_WECHAT_SECTIONS.some(section => path === 'wechat.' + section || path.startsWith('wechat.' + section + '.'));
 export function withoutLiveSettings(config) {
   const copy = structuredClone(config);
   for (const section of LIVE_WECHAT_SECTIONS) delete copy.wechat?.[section];
-  // Pausing foreground input applies to the next desktop operation without a restart.
+  if (copy.runtime) {
+    delete copy.runtime.localSpeech;
+    if (!Object.keys(copy.runtime).length) delete copy.runtime;
+  }
+  // Retain runtime/interpreter/client selection in the restart comparison.
   if (copy.input) {
-    delete copy.input.paused;
+    for (const field of LIVE_INPUT_FIELDS) delete copy.input[field];
     if (!Object.keys(copy.input).length) delete copy.input;
   }
   return copy;
@@ -57,7 +77,7 @@ export function consoleRoute(hash = '') {
   if (page === 'setup') return { page: 'setup' };
   // Package-provided page; the id is checked again against the installed catalog.
   if (page === 'plugin' && /^[a-z][a-z0-9-]{0,39}$/.test(section ?? '')) return { page, section };
-  if (page === 'memory') return { page, section: ['summaries'].includes(section) ? section : 'members' };
+  if (page === 'memory') return { page, section: ['summaries', 'notebook'].includes(section) ? section : 'members' };
   if (page === 'settings') return { page, section: Object.hasOwn(SETTINGS_SECTIONS, section) ? section : 'chat' };
   if (page === 'stickers') return { page, section: Object.hasOwn(STICKER_SECTIONS, section) ? section : 'library' };
   if (page === 'extensions')
@@ -85,7 +105,7 @@ export function chatRows(config, names = new Map(), sessions = []) {
         id,
         kind,
         name: names.get(key) || (kind === 'groups' ? '群聊' : '好友') + ' · ' + id.slice(-4),
-        mode: config.wechat.workModes?.[key] ?? 'social',
+        mode: activeChatWorkMode(config, key),
         persona: config.persona.chats?.[key] ?? config.persona.default,
         session: byKey.get(key) ?? null,
       };
@@ -104,14 +124,25 @@ export function filterChats(rows, { kind = 'all', mode = 'all', query = '' } = {
   );
 }
 export function effectiveChatFeature(config, key, feature) {
-  const settings = config.wechat[feature] ?? {},
-    own = Object.hasOwn(settings.chats ?? {}, key),
-    value = settings.chats?.[key];
-  if (feature === 'proactive')
+  const settings = config.wechat[feature] ?? {};
+  if (feature === 'proactive') {
+    const mode = activeChatWorkMode(config, key),
+      selected = settings[proactiveChatField(mode)]?.[key] === true;
+    const privateRecipient = key.startsWith('wechat:private:') ? key.slice('wechat:private:'.length) : '';
+    if (
+      selected &&
+      mode === 'assistant' &&
+      privateRecipient &&
+      !config.wechat.assistant?.administrators?.includes(privateRecipient)
+    )
+      return { enabled: false, source: '此好友尚未设为助手管理员' };
     return {
-      enabled: settings.enabled === true && value === true,
-      source: settings.enabled !== true ? '总开关关闭' : value === true ? '本聊天已加入' : '本聊天未加入',
+      enabled: settings.enabled === true && selected,
+      source: settings.enabled !== true ? '总开关关闭' : selected ? '本聊天已加入' : '本聊天未加入',
     };
+  }
+  const own = Object.hasOwn(settings.chats ?? {}, key),
+    value = settings.chats?.[key];
   if (feature === 'context')
     return {
       enabled: settings.enabled === true && value !== 0,

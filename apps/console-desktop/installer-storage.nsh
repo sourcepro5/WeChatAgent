@@ -16,7 +16,7 @@ Var WcaMigrate
 
 !macro customInit
   ReadRegStr $WcaPreviousProgram HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
-  ReadRegStr $WcaDataHome HKCU "Software\WeChatAgent" "DataHome"
+  ReadRegStr $WcaDataHome HKCU "${INSTALL_REGISTRY_KEY}" "DataHome"
   ReadINIStr $1 "$WcaPreviousProgram\storage.ini" "Storage" "dataHome"
   ${If} $1 != ""
     StrCpy $WcaDataHome $1
@@ -25,9 +25,10 @@ Var WcaMigrate
   ${If} $1 != ""
     StrCpy $WcaDataHome $1
   ${EndIf}
+  StrCpy $WcaMigrate "0"
   StrCpy $WcaMigrationSource $WcaDataHome
   ${If} $WcaMigrationSource == ""
-    StrCpy $WcaMigrationSource "$APPDATA\WeChatAgent"
+    StrCpy $WcaMigrationSource "$APPDATA\${PRODUCT_NAME}"
   ${EndIf}
   ${IfNot} ${FileExists} "$WcaMigrationSource\workspace\config\wechatagent.json"
     ReadINIStr $1 "$INSTDIR\storage.ini" "Storage" "migrationSource"
@@ -36,12 +37,16 @@ Var WcaMigrate
     ${EndIf}
     ${If} $1 != ""
       StrCpy $WcaMigrationSource $1
+      ${If} $1 != "$APPDATA\${PRODUCT_NAME}"
+        StrCpy $WcaMigrate "1"
+      ${EndIf}
     ${Else}
-      StrCpy $WcaMigrationSource "$APPDATA\WeChatAgent"
+      StrCpy $WcaMigrationSource "$APPDATA\${PRODUCT_NAME}"
     ${EndIf}
   ${EndIf}
   # Refuse a legacy layout whose own uninstaller would delete the source.
   ${If} ${FileExists} "$WcaMigrationSource\workspace\config\wechatagent.json"
+    StrCpy $WcaMigrate "1"
     ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
     ${If} $0 != ""
       StrCpy $0 "$0\"
@@ -54,7 +59,6 @@ Var WcaMigrate
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  StrCpy $WcaMigrate "1"
   StrCpy $WcaRememberedDataHome $WcaDataHome
   # The only directory page edits WcaRoot, never the app directory.
   StrCpy $WcaRoot $INSTDIR
@@ -147,6 +151,18 @@ Function WcaPrepareStorage
     Return
   ${EndIf}
   Call WcaSelectStoragePaths
+  ${If} ${FileExists} "$WcaProgram\WeChatAgent.exe"
+  ${OrIf} ${FileExists} "$WcaProgram\${PRODUCT_FILENAME}.exe"
+  ${AndIf} $WcaProgram != $WcaPreviousProgram
+    StrCpy $WcaStorageError "所选目录已有另一个 WeChatAgent 程序，请选择独立的安装根目录。"
+    Return
+  ${EndIf}
+  ${If} ${FileExists} "$WcaRoot\WeChatAgent.exe"
+  ${OrIf} ${FileExists} "$WcaRoot\${PRODUCT_FILENAME}.exe"
+  ${AndIf} $WcaRoot != $WcaPreviousProgram
+    StrCpy $WcaStorageError "所选目录已有另一个 WeChatAgent 程序，请选择独立的安装根目录。"
+    Return
+  ${EndIf}
   ${GetRoot} "$WcaRoot" $0
   ${If} $WcaRoot == $0
   ${OrIf} $WcaRoot == "$0\"
@@ -248,6 +264,6 @@ FunctionEnd
     MessageBox MB_ICONSTOP "无法保存数据位置，安装未完成。原数据未删除。"
     Abort
   ${EndIf}
-  WriteRegStr HKCU "Software\WeChatAgent" "DataHome" "$WcaDataHome"
+  WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" "DataHome" "$WcaDataHome"
 !macroend
 !endif
