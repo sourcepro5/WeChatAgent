@@ -138,5 +138,5 @@ Thumbs.db
 /docs/reports/
 
 # Reviewed voice dialogue plugin package
-!/optional-extensions/packages/speech-synthesis-1.7.0.zip
-!/optional-extensions/packages/speech-synthesis-1.7.0.zip.sha256
+!/optional-extensions/packages/speech-synthesis-1.7.1.zip
+!/optional-extensions/packages/speech-synthesis-1.7.1.zip.sha256

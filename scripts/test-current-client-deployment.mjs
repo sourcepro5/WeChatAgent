@@ -95,7 +95,7 @@ test('both preinstalled voice plugins are builtin and disabled until configured'
  const plugins=pluginCatalog(fresh.root).plugins;
  assert.deepEqual(plugins.map(({id,version,builtin,enabled,permissions,chats})=>({id,version,builtin,enabled,permissions,chats})),
    [{id,version:'1.6.0',builtin:true,enabled:false,permissions:[],chats:[]},
-    {id:dialogue,version:'1.7.0',builtin:true,enabled:false,permissions:[],chats:[]}]);
+    {id:dialogue,version:'1.7.1',builtin:true,enabled:false,permissions:[],chats:[]}]);
  assert.equal(fs.existsSync(path.join(fresh.root,'config/plugins.json')),false);
  assert.throws(()=>archivePlugin(fresh.root,id,configuration(fresh.root).revision),/内置/);
  assert.throws(()=>archivePlugin(fresh.root,dialogue,configuration(fresh.root).revision),/内置/);
@@ -112,7 +112,7 @@ test('both preinstalled voice plugins are builtin and disabled until configured'
  assert.deepEqual(configuration(priorRoot).config,existingSettings);
  assert.deepEqual(pluginCatalog(priorRoot).plugins.map(({id,version,builtin,enabled})=>({id,version,builtin,enabled})),
    [{id,version:'1.5.0',builtin:false,enabled:true},
-    {id:dialogue,version:'1.7.0',builtin:true,enabled:false}]);
+    {id:dialogue,version:'1.7.1',builtin:true,enabled:false}]);
 });
 test('4.2 packaging and deployment reject missing runtime acceptance and mixed bundled versions',async t=>{
  const f=current42(t);f.build.acceptance.coldStart=false;f.write('vendor/hook-current/build.json',JSON.stringify(f.build));

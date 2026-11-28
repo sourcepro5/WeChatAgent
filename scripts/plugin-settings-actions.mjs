@@ -1,5 +1,6 @@
 import {PluginProcess} from '../packages/plugin-api/process.mjs';
 import {configuration,scanPlugins,validateValue,fail} from '../packages/plugin-api/catalog.mjs';
+import {pluginPreset,resolvePluginSettings} from '../packages/plugin-api/settings.mjs';
 
 // Settings actions are listed in a package's ui.json and only called from its
 // settings page, e.g. to test a connection before the plugin is enabled. Each
@@ -26,14 +27,18 @@ export function createSettingsActionRunner({root,describe,now=Date.now,timeoutMs
     if(!args||typeof args!=='object'||Array.isArray(args))throw fail('动作参数必须是对象。');
     if(Buffer.byteLength(JSON.stringify(args))>settingsActionBytes(id,name))throw fail('动作参数过大。',413);
     if(running.size>=2)throw fail('已有插件检测正在进行，请稍后再试。',429);
-    const saved=configuration(root).config.plugins[id]??{},worker=new PluginProcess(item),controller=new AbortController();
+    const {config}=configuration(root);
+    const {values}=resolvePluginSettings(item,config.plugins[id],pluginPreset(config.presets,id));
+    // A dependency-bound activation belongs to the chat runtime. Configuration
+    // probes can register actions, but have no chat or provider scope.
+    const worker=new PluginProcess(item,{settingsOnly:!!item.requires?.length}),controller=new AbortController();
     const abort=()=>controller.abort();signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
     running.set(controller,id);
     try{
       await worker.start(3000);
       const action=worker.actions.find(row=>row.id===name);if(!action)throw fail('插件没有注册此设置动作。',404);
       validateValue(args,action.parameters,'动作参数');
-      const context={mode:'settings',now:now(),settings:structuredClone({...item.settings,...saved.settings})};
+      const context={mode:'settings',now:now(),settings:structuredClone(values)};
       return await worker.call('action',name,structuredClone(args),context,()=>{throw fail('PLUGIN_SERVICE_UNAVAILABLE');},{signal:controller.signal,timeoutMs});
     }catch(error){throw readable(error);}
     finally{signal?.removeEventListener('abort',abort);running.delete(controller);controller.abort();await worker.dispose();}

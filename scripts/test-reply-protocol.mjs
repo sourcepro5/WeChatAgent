@@ -49,6 +49,92 @@ test('private and group replies deliver cleaned bodies once and record only actu
  }
 });
 
+test('quote replies require an offered candidate and one bounded text body',()=>{
+ const quoteRefs={Q1:'a'.repeat(64),Q2:'b'.repeat(64)};
+ const raw='RESPOND: 这条说得对。\n[QUOTE:Q2]';
+ assert.deepEqual(parseSocialDecision(raw,{},{quoteRefs}),{decision:'RESPOND',text:'这条说得对。',quoteTo:quoteRefs.Q2});
+ assert.equal(parseSocialDecision(raw).decision,'INVALID');
+ for(const invalid of [
+  'RESPOND: 你好\n[QUOTE:Q3]',
+  'RESPOND: 你好 [QUOTE:Q1]',
+  'RESPOND_VOICE: 你好\n[QUOTE:Q1]',
+  'RESPOND: '+'长'.repeat(342)+'\n[QUOTE:Q1]'
+ ])assert.equal(parseSocialDecision(invalid,{},{quoteRefs,allowVoice:true}).decision,'INVALID',invalid);
+ assert(hasReplyProtocolControl('你好\n[QUOTE:Q1]'));
+});
+
+for(const scenario of [
+ {name:'selects the exact source among identical messages',available:true,confirmed:true},
+ {name:'keeps an uncertain quote from falling back to text',available:true,confirmed:false},
+ {name:'offers ordinary text when the backend lacks quote support',available:false,confirmed:true}
+]){
+ test(`group quoting ${scenario.name}`,async t=>{
+  const f=fixture(t),chat='wechat:group:123',prompts=[],quotes=[],sent=[];
+  const first={...message('a'.repeat(64),'group'),sender_name:'第一位',text:'一样的内容',quoteSource:true};
+  const second={...first,message_id:'b'.repeat(64),sender_id:'789',sender_name:'第二位'};
+  const engine=new SocialEngine({
+   buffer:f.buffer,batchMs:1,minIntervalMs:0,maxPerMinute:100,maxPerTenMinutes:1000,
+   quoteReplyFor:async()=>scenario.available,
+   decide:async(_key,prompt)=>{
+    prompts.push(prompt);
+    return 'RESPOND: 明白了。'+(scenario.available?'\n[QUOTE:Q2]':'');
+   },
+   sendQuote:async(_target,text,options)=>{
+    quotes.push({text,...options});
+    return {confirmed:scenario.confirmed,delivered:scenario.confirmed?'database-confirmed':'unconfirmed'};
+   },
+   send:async(_target,text)=>{sent.push(text);return {delivered:'database-confirmed'};}
+  });
+  t.after(()=>engine.stop());
+  engine.receive(first);
+  engine.receive(second);
+  await until(()=>f.buffer.unread(chat).length===0&&!engine.running.has(chat));
+  assert.equal(prompts.length,1);
+  if(scenario.available){
+   assert.match(prompts[0],/Q1 .*第一位.*一样的内容/);
+   assert.match(prompts[0],/Q2 .*第二位.*一样的内容/);
+   assert(!prompts[0].includes(first.message_id)&&!prompts[0].includes(second.message_id));
+   assert.equal(quotes.length,1);
+   assert.equal(quotes[0].replyTo,second.message_id);
+   assert.equal(quotes[0].text,'明白了。');
+   assert.match(quotes[0].deliveryId,/^[a-f0-9]{64}$/);
+   assert.deepEqual(sent,[]);
+  }else{
+   assert(!prompts[0].includes('[QUOTE:'));
+   assert.deepEqual(quotes,[]);
+   assert.deepEqual(sent,['明白了。']);
+  }
+  const outgoing=f.buffer.recent(chat).filter(row=>row.outgoing);
+  assert.equal(outgoing.length,1);
+  assert.equal(outgoing[0].delivery_status,scenario.confirmed?'confirmed':'unconfirmed');
+ });
+}
+
+test('a queued quote survives restart with its original target and delivery identifier',async t=>{
+ const f=fixture(t),chat='wechat:group:123',sourceId='a'.repeat(64),deliveryId='b'.repeat(64);
+ const source={...message(sourceId,'group'),quoteSource:true};
+ f.buffer.append(source);
+ const result={decision:'RESPOND',text:'确认原消息。',quoteTo:sourceId};
+ f.buffer.rememberReply(chat,{
+  result,parts:replyDeliveryParts(result,deliveryId),throughId:f.buffer.unread(chat)[0].id,
+  deliveryId,message:source,sending:true
+ });
+ const restored=new MessageBuffer(path.join(f.dir,'messages.json')),quotes=[];
+ const engine=new SocialEngine({
+  buffer:restored,batchMs:1,minIntervalMs:0,maxPerMinute:100,
+  decide:async()=>assert.fail('the saved quote must not call the model again'),
+  send:async()=>assert.fail('the saved quote must not become a text message'),
+  sendQuote:async(target,text,options)=>{
+   quotes.push({target:target.conversation_id,text,...options});
+   return {confirmed:true,delivered:'database-confirmed'};
+  }
+ });
+ t.after(()=>engine.stop());
+ engine.replay(chat);
+ await until(()=>restored.pendingReplies.size===0&&restored.unread(chat).length===0&&!engine.running.has(chat));
+ assert.deepEqual(quotes,[{target:source.conversation_id,text:result.text,replyTo:sourceId,deliveryId}]);
+});
+
 test('an old queued protocol prefix is cancelled without changing confirmed history or blocking new messages',async t=>{
  const f=fixture(t),msg=message(),sent=[];let calls=0;f.buffer.append(msg);const throughId=f.buffer.unread(key)[0].id,deliveryId='c'.repeat(64);
  const result={decision:'RESPOND',text:'已确认第一段\n\nRESPOND: 旧的第二段',textParts:['已确认第一段','RESPOND: 旧的第二段']},parts=replyDeliveryParts(result,deliveryId);parts[0].state='confirmed';

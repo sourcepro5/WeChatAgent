@@ -74,3 +74,4 @@
 .session-usage p{overflow-wrap:anywhere}
 .usage-notes{margin-top:8px;font-size:12px;color:var(--muted)}
 .usage-notes p{margin-top:6px;line-height:1.7}
+.input-voice-title{font-size:14px;margin:22px 0 6px;padding-top:18px;border-top:1px solid var(--border)}#input-voice-panel .table-wrap{margin:10px 0 14px}#input-voice-panel td:last-child{color:var(--muted);font-size:12px;min-width:220px}#input-voice-panel td:nth-child(2){overflow-wrap:anywhere}#input-voice-panel .notice{margin:12px 0 0}

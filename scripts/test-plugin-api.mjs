@@ -29,6 +29,102 @@ function install(f,zip){const preview=f.installer.inspect({name:'fixture.zip',zi
 function enable(root,id,permissions=[],chats=[chat],settings={}){return updatePlugin(root,id,{revision:configuration(root).revision,enabled:true,permissions,chats,settings});}
 async function runtime(t,root,options={}){const r=new PluginRuntime({root,accountScope:'fixture-account',...options});runtimes.set(root,[...(runtimes.get(root)??[]),r]);t.after(()=>r.dispose());await r.sync();return r;}
 
+async function waitFor(condition){
+  const deadline=Date.now()+3000;
+  while(!condition()&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));
+  assert(condition(),'Timed out waiting for plugin registrations to be withdrawn');
+}
+
+test('disabling a plugin withdraws its tools from all bound sessions without rebinding',async t=>{
+  const f=fixture(t),log=[];
+  const code=`export function setup(api) {
+    for (const id of ['first','second']) api.registerTool({
+      id,description:id,parameters:${JSON.stringify(schema)},execute:()=>({content:id})
+    });
+  }`;
+  install(f,bundle('fixture',code));
+  install(f,bundle('healthy'));
+  enable(f.root,'fixture');
+  enable(f.root,'healthy');
+  const r=await runtime(t,f.root,{log:line=>log.push(line)});
+  const bindings=Array.from({length:2},()=>{
+    const installed=new Map(),removed=[];
+    const agent={tools:{register(def){
+      installed.set(def.name,def);
+      return ()=>{
+        removed.push(def.name);
+        installed.delete(def.name);
+        if(def.name==='fixture__second')throw Error('private error text');
+      };
+    }}};
+    return {installed,removed,dispose:bindAgentTools(agent,r,chat,()=>round())};
+  });
+  const healthy=r.records.get('healthy').process;
+  updatePlugin(f.root,'fixture',{revision:configuration(f.root).revision,enabled:false,permissions:[],chats:[chat],settings:{}});
+  await waitFor(()=>bindings.every(binding=>binding.installed.size===1));
+  assert.equal(r.records.get('healthy').process,healthy);
+  for(const binding of bindings){
+    assert.deepEqual([...binding.installed.keys()],['healthy__run']);
+    assert.deepEqual(binding.removed,['fixture__second','fixture__first']);
+    binding.dispose();
+    binding.dispose();
+    assert.deepEqual(binding.removed,['fixture__second','fixture__first','healthy__run']);
+  }
+  assert.deepEqual(log,Array(2).fill('[plugin:fixture] PLUGIN_REGISTRATION_DISPOSE_FAILED'));
+});
+
+test('a crashed worker loses all host registrations and can be re-enabled',async t=>{
+  const f=fixture(t);
+  install(f,bundle('fixture',`export function setup(api) {
+    api.registerTool({id:'run',description:'fixture',parameters:${JSON.stringify(schema)},execute:()=>process.exit(17)});
+  }`));
+  install(f,bundle('healthy'));
+  enable(f.root,'fixture');
+  enable(f.root,'healthy');
+  const r=await runtime(t,f.root);
+  const installed=new Map();
+  const agent={tools:{register(def){installed.set(def.name,def);return()=>installed.delete(def.name);}}};
+  const dispose=bindAgentTools(agent,r,chat,()=>round());
+  await assert.rejects(installed.get('fixture__run').execute({}),/PLUGIN_PROCESS_EXITED/);
+  assert.deepEqual([...installed.keys()],['healthy__run']);
+  assert.equal(r.list().find(item=>item.id==='fixture').loaded,false);
+  await r.sync();
+  assert.equal(r.isActive('fixture',chat),false);
+  enable(f.root,'fixture');
+  await r.sync();
+  dispose();
+  const rebind=bindAgentTools(agent,r,chat,()=>round());
+  assert(installed.has('fixture__run'));
+  rebind();
+});
+
+test('two settings changes retire both old workers and run their cleanup before activation',async t=>{
+  const f=fixture(t);
+  for(const id of ['fixture','healthy']){
+    const marker=path.join(f.root,id+'-stopped.txt');
+    const code=`import fs from 'node:fs';
+      export function setup(api) { api.registerTool({
+        id:'run',description:'fixture',parameters:${JSON.stringify(schema)},execute:()=>({content:'ok'})
+      }); }
+      export function deactivate(){fs.appendFileSync(${JSON.stringify(marker)},'deactivate\\n');}
+      export function dispose(){fs.appendFileSync(${JSON.stringify(marker)},'dispose\\n');}`;
+    install(f,bundle(id,code));
+    enable(f.root,id);
+  }
+  const r=await runtime(t,f.root);
+  const previous=['fixture','healthy'].map(id=>r.records.get(id).process);
+  enable(f.root,'fixture');
+  enable(f.root,'healthy');
+  const first=r.sync(),second=r.sync();
+  await Promise.all([first,second]);
+  for(const [index,id] of ['fixture','healthy'].entries()){
+    assert.equal(previous[index].closed,true);
+    assert.notEqual(r.records.get(id).process,previous[index]);
+    assert.equal(r.isActive(id,chat),true);
+    assert.equal(fs.readFileSync(path.join(f.root,id+'-stopped.txt'),'utf8'),'deactivate\ndispose\n');
+  }
+});
+
 test('standard ZIP and one enclosing folder install without executing code; enable is explicit',async t=>{
   const f=fixture(t),marker=path.join(f.root,'executed.txt');
   const zip=bundle('fixture',`import fs from 'node:fs';fs.writeFileSync(${JSON.stringify(marker)},'executed');export function setup(api){api.registerTool({id:'run',description:'fixture',parameters:${JSON.stringify(schema)},execute:()=>({content:'ok'})});}`);
@@ -119,7 +215,7 @@ test('fetch is bounded, honors network opt-out, and rejects local network destin
 
 test('a blocked hook is terminated, missing chat scopes never expose tools and saved secrets remain masked',async t=>{
   const f=fixture(t),code=`export function setup(api){api.registerTool({id:'run',description:'ok',parameters:${JSON.stringify(schema)},execute:()=>({content:'ok'})});}export const hooks={'before-context':()=>{while(true){}}};`;
-  install(f,bundle('fixture',code,{settings:{key:'fixture-secret'},configSchema:{key:{type:'string',secret:true}}}));enable(f.root,'fixture',[],[chat],{key:'fixture-secret'});
+  install(f,bundle('fixture',code,{settings:{key:''},configSchema:{key:{type:'string',secret:true}}}));enable(f.root,'fixture',[],[chat],{key:'fixture-secret'});
   const r=await runtime(t,f.root);assert.deepEqual(r.toolDefinitions(undefined),[]);assert.deepEqual(r.toolDefinitions('wechat:private:999'),[]);
   const started=Date.now();assert.deepEqual(await r.hooks('before-context',{message:'hello'},round()),[]);assert(Date.now()-started<1800);assert.equal(r.list()[0].active,false);
   const catalog=pluginCatalog(f.root,r.list());assert.equal(catalog.plugins[0].settings.key,'');assert(!JSON.stringify(catalog).includes('fixture-secret'));

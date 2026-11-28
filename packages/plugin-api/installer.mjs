@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {unpackZip} from './zip.mjs';
 import {LIMITS,directory,inspectPackage,configuration,scanPlugins,atomicJson,validateValue,fail} from './catalog.mjs';
+import {pluginPreset,resolvePluginSettings,settingDifferences} from './settings.mjs';
 
 export class PluginInstaller{
   constructor(root){this.root=path.resolve(root);this.tickets=new Map();}
@@ -48,11 +49,12 @@ export class PluginInstaller{
       const previous=saved.config.plugins[item.id]??{};
       // Updating code always requires re-enabling it, while retaining data
       // and compatible owner settings. No plugin code runs in this process.
-      const settings={...item.settings};
+      const {inherited}=resolvePluginSettings(item,undefined,pluginPreset(saved.config.presets,item.id));
+      const settings={};
       for(const [key,value]of Object.entries(previous.settings??{}))if(Object.hasOwn(item.configSchema,key)){
         try{validateValue(value,item.configSchema[key]);settings[key]=value;}catch{}
       }
-      saved.config.plugins[item.id]={enabled:false,permissions:[],chats:previous.chats??[],settings,generation:crypto.randomUUID()};
+      saved.config.plugins[item.id]={enabled:false,permissions:[],chats:previous.chats??[],settings:settingDifferences(inherited,settings),generation:crypto.randomUUID()};
       atomicJson(path.join(directory(this.root,'config'),'plugins.json'),saved.config);
     }catch(error){
       if(fs.existsSync(target)&&!fs.existsSync(pending.folder))fs.renameSync(target,pending.folder);

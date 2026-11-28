@@ -492,3 +492,41 @@ test('synthesis follows the TTS capability: Qwen Realtime speaking keeps its clo
   // The Realtime profile, with the clone voice, is kept for switching back.
   assert.equal(services.tts.profiles['qwen/realtime'].voice, CLONE);
 });
+
+// Issue #46: a provider's WAV with a LIST chunk after "WAVE", and one whose RIFF length read 0xFFFFFE46.
+test('WAV chunks: LIST is skipped, sizes still checked, and the reported odd RIFF length stays rejected without a sample', () => {
+  const pcm = Buffer.alloc(24000 * 2, 7);
+  const chunk = (kind, data, size = data.length) => {
+    const head = Buffer.alloc(8);
+    head.write(kind, 0, 'ascii'); head.writeUInt32LE(size, 4);
+    return Buffer.concat([head, data, Buffer.alloc(data.length % 2)]);
+  };
+  const fmt = Buffer.alloc(16);
+  fmt.writeUInt16LE(1, 0); fmt.writeUInt16LE(1, 2); fmt.writeUInt32LE(24000, 4); fmt.writeUInt32LE(48000, 8); fmt.writeUInt16LE(2, 12); fmt.writeUInt16LE(16, 14);
+  const wav = (chunks, riff) => {
+    const body = Buffer.concat([Buffer.from('WAVE'), ...chunks]);
+    const head = Buffer.alloc(8);
+    head.write('RIFF'); head.writeUInt32LE(riff ?? body.length, 4);
+    return Buffer.concat([head, body]);
+  };
+  const info = chunk('LIST', Buffer.from('INFOISFT\x0e\x00\x00\x00Lavf61.7.100\x00\x00', 'latin1'));
+  const odd = chunk('LIST', Buffer.from('INFOx', 'latin1'));
+  const expected = normalizeWav(waveFile(pcm, 24000));
+  // A LIST chunk where the issue saw it (byte 36, after fmt) or before fmt, with or without a pad byte.
+  for (const chunks of [[chunk('fmt ', fmt), info, chunk('data', pcm)], [info, chunk('fmt ', fmt), chunk('data', pcm)], [chunk('fmt ', fmt), odd, chunk('data', pcm)]]) {
+    const result = normalizeWav(wav(chunks));
+    assert.deepEqual([result.durationMs, result.pcm.equals(expected.pcm)], [1000, true]);
+  }
+  assert.equal(wav([chunk('fmt ', fmt), info, chunk('data', pcm)]).toString('ascii', 36, 40), 'LIST');
+  // Unknown length while streaming, as some encoders write it: accepted only with the data chunk saying so too.
+  assert.equal(normalizeWav(wav([chunk('fmt ', fmt), info, chunk('data', pcm, 0xffffffff)], 0xffffffff)).durationMs, 1000);
+  // Sizes are still checked.
+  for (const bad of [wav([chunk('fmt ', fmt), chunk('data', pcm)], 1234), wav([chunk('fmt ', fmt), chunk('data', pcm, pcm.length + 2)]),
+    wav([info, chunk('data', pcm)]), wav([chunk('fmt ', fmt), info])]) {
+    assert.throws(() => normalizeWav(bad), { message: 'VOICE_TTS_INVALID_AUDIO' });
+  }
+  // The RIFF length reported in the issue (0xFFFFFE46) is neither the file size nor a streaming marker.
+  // Without a captured response we cannot tell what the data chunk said, so this stays rejected
+  // rather than loosening every size check; revisit with a real sample.
+  assert.throws(() => normalizeWav(wav([chunk('fmt ', fmt), info, chunk('data', pcm)], 0xfffffe46)), { message: 'VOICE_TTS_INVALID_AUDIO' });
+});

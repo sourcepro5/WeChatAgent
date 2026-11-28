@@ -4,6 +4,25 @@ import { mountPluginFrame } from './plugin-frame.mjs';
 export function pluginCard(item, esc, icon) {
   return `<article class="extension-tile plugin-tile" data-plugin-card="${esc(item.id)}"><div class="extension-tile-top"><div><h2><button class="extension-title" data-plugin-settings="${esc(item.id)}">${esc(item.name)}</button></h2></div><div class="plugin-card-actions">${item.ui?.page && !item.invalid ? `<a class="button extension-card-action" href="#plugin/${esc(item.id)}">打开</a>` : ''}<button class="button extension-card-action" data-plugin-settings="${esc(item.id)}">配置</button></div></div><p class="extension-byline">${icon('plug')}<span>${esc(item.author || '本机插件')} · v${esc(item.version ?? '?')}</span></p><p class="extension-card-state"><span class="status-tag ${esc(item.statusTone)}">${esc(item.statusLabel)}</span><span>${item.chats === null ? '所有允许的聊天' : (item.chats ?? []).length + ' 个聊天'}</span></p><p class="extension-card-description">${esc(item.description)}</p>${item.serviceStatus ? `<p class="plugin-service-status"><span class="status-tag ${['ok', 'error', 'warning', 'pending'].includes(item.serviceStatus.state) ? item.serviceStatus.state : 'pending'}">${esc(item.serviceStatus.label)}</span><small>${esc(item.serviceStatus.message)}</small></p>` : ''}<div class="extension-card-tags"><span>${item.builtin ? '内置能力' : 'WeChatAgent 插件'}</span><span>API v2</span></div><footer class="extension-card-footer"><small>${esc(item.reason)}</small>${item.builtin ? '' : `<button class="text-link" data-plugin-uninstall="${esc(item.id)}">卸载</button>`}</footer></article>`;
 }
+export function pluginSettingSources(item,esc){
+  const labels={default:'插件默认值',preset:'WCA 预设',user:'用户覆盖'};
+  const rows=Object.entries(item.configSchema??{}).flatMap(([key,schema])=>{
+    const source=item.settingSources?.[key];
+    if(!Object.hasOwn(labels,source??''))return [];
+    const label=esc(item.configUi?.fieldOptions?.[key]?.label??schema.title??key);
+    const reset=source==='user'
+      ?` <label class="extension-option"><input type="checkbox" name="plugin-reset-setting" value="${esc(key)}">保存后恢复继承</label>`:'';
+    return [`<li>${label} · ${labels[source]}${reset}</li>`];
+  });
+  const warnings=item.presetWarnings??{};
+  const details=[
+    warnings.invalidFields?.length?`格式无效的预设字段：${warnings.invalidFields.join('、')}`:'',
+    warnings.unknownFields?`未声明的预设字段：${warnings.unknownFields} 项`:'',
+  ].filter(Boolean);
+  if(!rows.length&&!details.length)return '';
+  return `<details class="extension-fieldset"><summary>设置来源与继承</summary><ul>${rows.join('')}</ul>${details.length?`<p class="subtle">${esc(details.join('。'))}，已跳过这些预设。</p>`:''}</details>`;
+}
+
 export function createPluginUI({
   api,
   modal,
@@ -48,7 +67,7 @@ export function createPluginUI({
       },
       'settings.get': async () => {
         const { item } = await fresh();
-        return { values: item.settings, schema: item.configSchema };
+        return { values: item.settings, schema: item.configSchema, sources: item.settingSources ?? {} };
       },
       'settings.save': async ({ values }) => {
         if (!values || typeof values !== 'object' || Array.isArray(values)) throw Error('设置必须是对象。');
@@ -176,12 +195,12 @@ export function createPluginUI({
       const button = event.currentTarget;
       button.disabled = true;
       try {
-        await api('/api/plugins/install', { ticket, revision: preview.dataset.revision, replace: !!replace?.checked });
+        const result = await api('/api/plugins/install', { ticket, revision: preview.dataset.revision, replace: !!replace?.checked });
         if (request !== sequence) return;
         ticket = null;
         closeModal();
         await renderPage();
-        toast('插件已安装，尚未启用。点击插件“配置”选择聊天和权限。');
+        toast(result.activation?.message || '插件已安装，尚未启用。点击插件“配置”选择聊天和权限。');
       } catch (cause) {
         if (request !== sequence) return;
         error(cause.message);
@@ -270,7 +289,7 @@ export function createPluginUI({
         : '。保存后在空闲时或下一轮聊天加载；首次使用 API v2 需重开 DSH。');
       modal(
         item.name,
-        `<form id="plugin-settings-form" data-plugin-id="${esc(item.id)}" data-plugin-revision="${esc(item.revision)}">${activation}${scopeMarkup}${settingsMarkup}<p class="modal-description">${description}</p><p class="inline-error" id="plugin-settings-error" role="alert"></p><div class="modal-actions"><button class="button" type="button" data-close>取消</button><button class="button primary" type="submit">保存插件设置</button></div></form>`,
+        `<form id="plugin-settings-form" data-plugin-id="${esc(item.id)}" data-plugin-revision="${esc(item.revision)}">${activation}${scopeMarkup}${settingsMarkup}${pluginSettingSources(item,esc)}<p class="modal-description">${description}</p><p class="inline-error" id="plugin-settings-error" role="alert"></p><div class="modal-actions"><button class="button" type="button" data-close>取消</button><button class="button primary" type="submit">保存插件设置</button></div></form>`,
         { onClose: () => view.close() },
       );
       const form = document.querySelector('#plugin-settings-form'),
@@ -338,7 +357,7 @@ export function createPluginUI({
         try {
           const values = frame ? await collectFrame() : readValues();
           if (!view.current()) return;
-          await api('/api/plugins/' + item.id, {
+          const result = await api('/api/plugins/' + item.id, {
             revision,
             packageRevision: item.revision,
             enabled: form.querySelector('#plugin-enabled').checked,
@@ -347,11 +366,12 @@ export function createPluginUI({
               ? null
               : [...form.querySelectorAll('[name="plugin-chat"]:checked')].map(input => input.value),
             settings: values,
+            resetSettings: [...form.querySelectorAll('[name="plugin-reset-setting"]:checked')].map(input => input.value),
           });
           if (!view.current()) return;
           closeModal();
           await renderPage();
-          toast('插件设置已保存。');
+          toast(result.activation?.message || (result.activation?.state === 'applied' ? '插件设置已生效。' : '插件设置已保存。'));
         } catch (cause) {
           if (!view.current()) return;
           form.querySelector('#plugin-settings-error').textContent = cause.message;
@@ -374,10 +394,10 @@ export function createPluginUI({
       if (!catalog) return toast('无法读取插件列表，请重试。');
       confirmAction('卸载插件', '插件代码会归档，保存的数据保留。', '卸载', async () => {
         try {
-          await api('/api/plugins/' + id + '/uninstall', { revision: catalog.revision });
+          const result = await api('/api/plugins/' + id + '/uninstall', { revision: catalog.revision });
           retireSettings(id);
           await renderPage();
-          toast('插件已卸载，数据已保留。');
+          toast(result.activation?.message || '插件已卸载，数据已保留。');
         } catch (cause) {
           toast(cause.message);
         }

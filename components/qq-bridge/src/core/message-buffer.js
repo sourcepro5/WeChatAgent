@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { buildConversationKey } from './conversation-key.js';
-import { normalizeForwardedRecord, normalizeQuoteReply } from './wechat-events.js';
+import { isQuoteChoiceLabel, isQuoteSourceId, normalizeForwardedRecord, normalizeQuoteReply } from './wechat-events.js';
 import {STICKER_CANDIDATE_MAX} from './sticker-policy.js';
 import {validReplyMessageLimit} from '../../../../packages/dsh-social-bridge-plugin/reply-layout-policy.mjs';
 import {verifiedAssistantSender} from '../../../../packages/dsh-social-bridge-plugin/assistant-policy.mjs';
@@ -10,6 +10,7 @@ import {verifiedAssistantSender} from '../../../../packages/dsh-social-bridge-pl
 export function replyDeliveryParts(result,deliveryId) {
   // A voice reply is one part; its text fallback is derived from the same delivery.
   const parts=result.decision==='RESPOND'?result.mode==='voice'?[{voiceText:result.text}]:(result.textParts??[result.text]).map(text=>({text})):[];
+  if(result.quoteTo&&parts.length)parts[0].quoteTo=result.quoteTo;
   if(result.stickerId)parts.push({stickerId:result.stickerId});
   return parts.map((part,index)=>({...part,deliveryId:index===0?deliveryId:crypto.createHash('sha256').update(deliveryId+(part.stickerId?'\0sticker':'\0text-'+(index+1))).digest('hex'),state:'queued'}));
 }
@@ -18,7 +19,7 @@ function validReplyParts(item){
   const expected=replyDeliveryParts(item.result,item.deliveryId);
   return Array.isArray(item.parts)&&item.parts.length===expected.length&&item.parts.length<=(item.result.text?.length??0)+1&&item.parts.every((part,index)=>{
     const target=expected[index];
-    return part&&part.text===target.text&&part.stickerId===target.stickerId&&part.voiceText===target.voiceText&&part.deliveryId===target.deliveryId&&
+    return part&&part.text===target.text&&part.stickerId===target.stickerId&&part.voiceText===target.voiceText&&part.quoteTo===target.quoteTo&&part.deliveryId===target.deliveryId&&
       (part.voiceFallback===undefined||part.voiceFallback===true&&typeof part.voiceText==='string')&&
       ['queued','sending','submitted','confirmed','unconfirmed','failed','cancelled','expired'].includes(part.state)&&
       ['busyAttempts','receiptChecks'].every(name=>part[name]===undefined||Number.isSafeInteger(part[name])&&part[name]>=0&&part[name]<=10)&&
@@ -30,6 +31,8 @@ function validPendingRequest(item){
     /^[a-f0-9]{64}$/.test(item.signature??'')&&typeof item.prompt==='string'&&item.prompt.length>0&&item.prompt.length<=18000&&
     item.metadata&&/^[a-f0-9]{64}$/.test(item.metadata.batchId??'')&&JSON.stringify(item.metadata.historyExcludeIds)===JSON.stringify(item.rowIds)&&
     (item.metadata.replyMaxMessages===undefined||validReplyMessageLimit(item.metadata.replyMaxMessages))&&
+    (item.quoteRefs===undefined||item.quoteRefs&&typeof item.quoteRefs==='object'&&!Array.isArray(item.quoteRefs)&&
+      Object.keys(item.quoteRefs).every(isQuoteChoiceLabel)&&Object.values(item.quoteRefs).every(isQuoteSourceId))&&
     [[item.stickerRefs,STICKER_CANDIDATE_MAX],[item.annotationRefs,4]].every(([refs,limit])=>refs&&typeof refs==='object'&&!Array.isArray(refs)&&Object.keys(refs).length<=limit&&Object.values(refs).every(id=>/^[a-f0-9]{64}$/.test(id)))&&Array.isArray(item.stickerChoices)&&item.stickerChoices.length<=STICKER_CANDIDATE_MAX&&JSON.stringify(item).length<=100000;
 }
 
@@ -64,6 +67,9 @@ export class MessageBuffer {
           item.result.decision==='RESPOND'&&(typeof item.result.text!=='string'||!item.result.text.trim()||item.result.text.length>(item.message?.work_mode==='assistant'?12000:1200))||
           item.result.textParts!==undefined&&(!Array.isArray(item.result.textParts)||item.result.textParts.length<2||item.result.textParts.length>item.result.text.length||item.result.textParts.some(part=>typeof part!=='string'||!part.trim())||item.result.textParts.join('\n\n')!==item.result.text)||
           item.result.decision==='STICKER'&&!/^[a-f0-9]{64}$/.test(item.result.stickerId??'')||!item.message||
+          item.result.quoteTo!==undefined&&(!isQuoteSourceId(item.result.quoteTo)||item.result.decision!=='RESPOND'||
+            item.result.mode!==undefined||item.result.textParts!==undefined||item.result.stickerId!==undefined||
+            item.message.platform!=='wechat'||item.message.kind!=='group'||Buffer.byteLength(item.result.text,'utf8')>1023)||
           item.result.stickerId!==undefined&&!/^[a-f0-9]{64}$/.test(item.result.stickerId)||!validReplyParts(item)||
           buildConversationKey(item.message.platform,item.message.kind,item.message.conversation_id)!==key)throw Error('invalid reply outbox');
         this.pendingReplies.set(key,item);
@@ -104,6 +110,7 @@ export class MessageBuffer {
       files:outgoing?[]:(message.files??[]).filter(file=>/^[a-f0-9]{64}$/.test(file?.id??'')&&typeof file.name==='string'&&file.name.length<=180&&Number.isSafeInteger(file.size)&&file.size>=0&&file.size<=50*1024*1024).slice(0,3),
       direct_mention: Boolean(message.direct_mention), outgoing, processed: outgoing };
     if(!outgoing && message.interaction==='pat')row.interaction='pat';
+    if(!outgoing&&message.platform==='wechat'&&message.kind==='group'&&message.quoteSource===true&&isQuoteSourceId(message.message_id))row.quoteSource=true;
     const record=!outgoing && normalizeForwardedRecord(message.forwardedRecord);
     if(record)row.forwardedRecord=record;
     const quoteReply=!outgoing && normalizeQuoteReply(message.quoteReply);

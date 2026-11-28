@@ -1,7 +1,7 @@
 {
   "id": "speech-synthesis",
   "name": "语音对话 API",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "apiVersion": 2,
   "host": "wechatagent",
   "author": "WeChatAgent",

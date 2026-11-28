@@ -36,11 +36,17 @@ const active = capability => activeOf(services, capability);
 const typedOf = capability => typedKeys[capability][services[capability].entry] ?? '';
 const nameOf = entry => entryById(entry)?.name ?? '';
 const recognitionCapability = () => RECOGNITION_CAPABILITY[services.recognition] ?? '';
-// The editable profile object of a capability's selected method.
+// The editable profile object of a capability's selected method. It is the same object on every call
+// (defaults are filled in place), so a field's event handler created during one render writes to the
+// profile that is saved and tested, even after other fields asked for it again.
 function profileOf(capability) {
   const slot = services[capability], key = profileKey(slot.entry, slot.method);
-  slot.profiles[key] = {...defaultProfile(capability, slot.entry, slot.method), ...slot.profiles[key]};
-  return slot.profiles[key];
+  slot.profiles ??= {};
+  const profile = slot.profiles[key] ??= {};
+  for (const [name, value] of Object.entries(defaultProfile(capability, slot.entry, slot.method))) {
+    if (!Object.hasOwn(profile, name)) profile[name] = value;
+  }
+  return profile;
 }
 
 function showAdvice(key, advice, actions = []) {
@@ -233,9 +239,12 @@ function combo({id, groups, current, text, placeholder, onPick, onType}) {
   function typing(focus) {
     const input = el('input', {id, type: 'text', spellcheck: false, autocomplete: 'off', value: text ?? '', placeholder: '填写 ID'});
     input.addEventListener('input', () => { text = input.value.trim(); onType(text); });
-    const back = options.length ? el('button', {type: 'button', className: 'link', textContent: '从列表选择'}) : null;
-    back?.addEventListener('click', () => picking(true));
-    wrap.replaceChildren(input, back);
+    // Without candidates there is nothing to go back to: the input stands alone.
+    if (options.length) {
+      const back = el('button', {type: 'button', className: 'link', textContent: '从列表选择'});
+      back.addEventListener('click', () => picking(true));
+      wrap.replaceChildren(input, back);
+    } else wrap.replaceChildren(input);
     if (focus) input.focus();
   }
   function picking(focus) {
@@ -262,7 +271,8 @@ const plain = list => [{options: list.map(item => typeof item === 'string' ? {va
   : {value: item.id, text: item.label === item.id || !item.label ? item.id : `${item.label}（${item.id.split(':').pop()}）`})}];
 function pickField(capability, name, list, placeholder) {
   const values = profileOf(capability);
-  const set = value => { values[name] = value; onFieldChange(capability, name); };
+  // Written to the capability's current profile when the event happens.
+  const set = value => { profileOf(capability)[name] = value; onFieldChange(capability, name); };
   return combo({id: 'f-' + name, groups: plain(list), current: values[name] ?? '', text: values[name] ?? '', placeholder, onPick: set, onType: set});
 }
 
@@ -282,10 +292,10 @@ function modelField(capability) {
   return combo({id: 'f-model', groups, current: method + '\n' + (values.model ?? ''), text: values.model ?? '', placeholder: '请选择模型',
     onPick(value) {
       const [next, model] = value.split('\n');
-      if (next === method) { values.model = model; onFieldChange(capability, 'model'); return; }
+      if (next === method) { profileOf(capability).model = model; onFieldChange(capability, 'model'); return; }
       chooseMethod(capability, entry, next, {model});
     },
-    onType(text) { values.model = text; onFieldChange(capability, 'model'); }});
+    onType(text) { profileOf(capability).model = text; onFieldChange(capability, 'model'); }});
 }
 
 function modelLabel(capability, definition) {

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {dialogueFeature} from './voice-synthesis.mjs';
+import {desktopVoiceProblem} from './voice-send.mjs';
 
 // One Realtime turn per incoming WeChat message. The model's choice (form and
 // text) is persisted before anything is sent, so a duplicate event or a restart
@@ -67,8 +68,10 @@ export class RealtimeReplies {
     const identity = await this.adapter.checkNative();
     const wxid = await this.adapter.resolveTarget(kind, target);
     let voice = identity.voiceSend === true;
-    if (identity.voiceTransport === 'helper' && !identity.voiceTargets?.includes(wxid)) voice = false;
-    if (identity.voiceTransport === 'desktop' && wxid !== 'filehelper') voice = false;
+    if (identity.voiceTargets && !identity.voiceTargets.includes(wxid)) voice = false;
+    // Foreground recording: the same rule as every other voice reply (file transfer helper, or a
+    // private chat the speech-recognition plugin is authorized for).
+    if (identity.voiceTransport === 'desktop' && desktopVoiceProblem(this.adapter.directory, this.adapter.project, {wxid, kind, target: String(target), purpose: 'reply'})) voice = false;
     return {account: identity.account, wxid, voice, text: identity.textSend !== false};
   }
 

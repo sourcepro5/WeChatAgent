@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {API_VERSION,HOST_RUNTIME,HOST_FEATURES,PERMISSIONS,PERMISSION_LABELS,hostContract,hostCompatibility,requiredHostFeatures,PLUGIN_HOST_FILES,VOICE_HOST_FILES} from '../packages/plugin-api/contract.mjs';
+import {CAPABILITIES,FEATURE_ENTRIES,HOOKS,capabilityDefinition,contractFingerprint} from '../packages/plugin-api/contract.mjs';
+import {VoiceSynthesis} from './voice-synthesis.mjs';
 import {PERMISSION_LABELS as uiPermissions} from '../public/console/plugin-contract.mjs';
 import {manifest,configuration,updatePlugin,pluginCatalog,runtimeCatalog,atomicJson,packageFiles,featurePlugins} from '../packages/plugin-api/catalog.mjs';
 import {PluginRuntime} from '../packages/plugin-api/index.mjs';
@@ -77,6 +79,108 @@ test('chat features go to the one plugin that declares them, never to a fixed id
   const diary=await runtime.invokeFeature('diary-question-v1',{},{conversationKey:key});assert.equal(diary.plugin,'diary-x');assert.deepEqual(diary.result,{handled:true,text:'RESPOND: x'});
   grant('voice-b',['audio_read']);assert.deepEqual(featurePlugins(root,'voice-input-v1',key).map(item=>item.id),['voice-a','voice-b']);
   await assert.rejects(()=>runtime.invokeFeature('voice-input-v1',{id},{conversationKey:key,voiceIds:[id]}),error=>error.message==='PLUGIN_FEATURE_CONFLICT'&&error.plugins.join()==='voice-a,voice-b');
+});
+
+test('the registry derives legacy action and hook names and fingerprints versioned definitions',()=>{
+  assert.deepEqual(FEATURE_ENTRIES,{
+    'voice-input-v1':{action:'transcribe',permission:'audio_read'},
+    'voice-output-v1':{action:'synthesize',permission:'audio_synthesize'},
+    'voice-dialogue-v1':{action:'converse',permission:'audio_synthesize'},
+    'diary-question-v1':{action:'ask',permission:'reply'},
+  });
+  assert.deepEqual(HOOKS,['before-context','after-response']);
+  assert.equal(capabilityDefinition('voice-input-v1'),CAPABILITIES['voice.transcribe@1']);
+  assert.equal(capabilityDefinition('before-context'),CAPABILITIES['chat.hooks.beforeContext@1']);
+  assert.equal(capabilityDefinition('voice.transcribe@2'),undefined);
+  assert.equal(capabilityDefinition('constructor'),undefined);
+  assert.equal(hostContract().apiVersion,2);
+  assert.equal(hostContract().capabilities['chat.tools@1'].cardinality,'many-per-chat');
+  assert.notEqual(contractFingerprint({...hostContract(),capabilities:{}}),contractFingerprint());
+});
+
+test('versioned capability lookup invokes unchanged v2 packages and preserves conflict and chat scope',async t=>{
+  const root=temp(t),generation='existing-generation';
+  atomicJson(path.join(root,'config/wechatagent.json'),{wechat:{whitelist:{private:['123','456'],groups:[]}}});
+  const source=`export function setup(api){api.registerAction({id:'transcribe',description:'voice',parameters:{type:'object',properties:{}},execute:()=>({ok:true,text:'fixture'})});}`;
+  installFixture(root,{permissions:['audio_read']},source);
+  const filename=path.join(root,'config/plugins.json');
+  const oldConfig={version:1,plugins:{fixture:{enabled:true,permissions:['audio_read'],chats:[key],settings:{},generation}}};
+  atomicJson(filename,oldConfig);
+  const before=fs.readFileSync(filename,'utf8');
+  const runtime=new PluginRuntime({root,accountScope:'fixture-account'});t.after(()=>runtime.dispose());
+  const providers=featurePlugins(root,'voice.transcribe@1',key);
+  assert.deepEqual(providers,featurePlugins(root,'voice-input-v1',key));
+  assert.deepEqual(providers,[{id:'fixture',generation}]);
+  assert.deepEqual(await runtime.invokeFeature('voice.transcribe@1',{},{conversationKey:key}),{
+    handled:true,plugin:'fixture',generation,result:{ok:true,text:'fixture'},
+  });
+  assert.deepEqual(await runtime.invokeFeature('voice.transcribe@1',{},{conversationKey:'wechat:private:456'}),{handled:false});
+  assert.equal(fs.readFileSync(filename,'utf8'),before);
+  installFixture(root,{id:'second',permissions:['audio_read']},source);
+  updatePlugin(root,'second',{revision:configuration(root).revision,enabled:true,permissions:['audio_read'],chats:[key],settings:{}});
+  await assert.rejects(runtime.invokeFeature('voice.transcribe@1',{},{conversationKey:key}),
+    error=>error.message==='PLUGIN_FEATURE_CONFLICT'&&error.capability==='voice.transcribe@1'&&error.plugins.join(',')==='fixture,second');
+});
+
+test('registered tool and hook capabilities retain namespacing, order and reply permission',async t=>{
+  const root=temp(t);atomicJson(path.join(root,'config/wechatagent.json'),{wechat:{whitelist:{private:['123'],groups:[]}}});
+  for(const [id,permissions] of [['a-no-reply',[]],['b-reply',['reply']]]){
+    installFixture(root,{id,permissions},`
+      export const hooks={
+        'before-context':()=>({context:${JSON.stringify(id)}}),
+        'after-response':()=>({text:${JSON.stringify(id)}}),
+      };
+      export function setup(api){api.registerTool({id:'run',description:'tool',parameters:{type:'object',properties:{}},execute:()=>({content:'ok'})});}
+    `);
+    updatePlugin(root,id,{revision:configuration(root).revision,enabled:true,permissions,chats:[key],settings:{}});
+  }
+  const runtime=new PluginRuntime({root,accountScope:'fixture-account'});t.after(()=>runtime.dispose());await runtime.sync();
+  assert.deepEqual(runtime.toolDefinitions(key).map(tool=>tool.name),['a-no-reply__run','b-reply__run']);
+  const turn={conversationKey:key};
+  assert.deepEqual(await runtime.hooks('chat.hooks.beforeContext@1',{},turn),[{context:'a-no-reply'},{context:'b-reply'}]);
+  assert.deepEqual(await runtime.hooks('after-response',{text:'fixture'},turn),[{}, {text:'b-reply'}]);
+  assert.deepEqual(await runtime.hooks('chat.hooks.afterResponse@1',{text:'fixture'},turn),[{}, {text:'b-reply'}]);
+});
+
+test('a synthesis capability requires the host voice sink through both names',async t=>{
+  const root=temp(t);atomicJson(path.join(root,'config/wechatagent.json'),{wechat:{whitelist:{private:['123'],groups:[]}}});
+  installFixture(root,{permissions:['audio_synthesize']},`export function setup(api){api.registerAction({
+    id:'synthesize',description:'synthesize',parameters:{type:'object',properties:{}},
+    execute:async ctx=>{await ctx.audio.write('YQ==');return {ok:true};}
+  });}`);
+  updatePlugin(root,'fixture',{revision:configuration(root).revision,enabled:true,permissions:['audio_synthesize'],chats:[key],settings:{}});
+  const runtime=new PluginRuntime({root,accountScope:'fixture-account',onlyFeatures:['voice-output-v1']});t.after(()=>runtime.dispose());
+  const written=[];
+  const turn={conversationKey:key,writeVoice:data=>written.push(data)};
+  for(const name of ['voice-output-v1','voice.synthesize@1']){
+    await assert.rejects(runtime.invokeFeature(name,{},{conversationKey:key}),/PLUGIN_SERVICE_UNAVAILABLE/);
+    assert.deepEqual((await runtime.invokeFeature(name,{},turn)).result,{ok:true});
+  }
+  await assert.rejects(runtime.invokeAction('fixture','synthesize',{},turn),/PLUGIN_ACTION_UNAVAILABLE/);
+  assert.deepEqual(written,['YQ==','YQ==']);
+});
+
+test('stopping a worker during synthesis preserves the distinction between revocation and worker failure',async t=>{
+  const root=temp(t);atomicJson(path.join(root,'config/wechatagent.json'),{wechat:{whitelist:{private:['123'],groups:[]}}});
+  installFixture(root,{permissions:['audio_synthesize']});
+  const save=enabled=>updatePlugin(root,'fixture',{revision:configuration(root).revision,enabled,permissions:['audio_synthesize'],chats:[key],settings:{}});
+  save(true);
+  const synthesis=new VoiceSynthesis(root);
+  const account='fixture-account', selected=synthesis.selected(key);
+  let revoke=false;
+  synthesis.account=account;
+  synthesis.runtime={
+    sync:async()=>{},
+    isActive:()=>true,
+    async invokeFeature(){
+      if(revoke)save(false);
+      throw new Error(revoke?'PLUGIN_DISABLED':'PLUGIN_PROCESS_EXITED');
+    },
+  };
+  const request={account,key,text:'fixture',selected};
+  await assert.rejects(synthesis.generate(request),error=>error.code==='VOICE_TTS_PLUGIN_UNAVAILABLE');
+  revoke=true;
+  await assert.rejects(synthesis.generate(request),error=>error.code==='VOICE_TTS_PERMISSION_CHANGED');
 });
 
 test('mixed parent and worker contract versions are rejected before registering tools',()=>{

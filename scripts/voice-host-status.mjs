@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
-import {configuration} from '../packages/plugin-api/catalog.mjs';
+import {pluginSettingsGeneration} from '../packages/plugin-api/catalog.mjs';
 import {readVoiceAttempt} from '../packages/plugin-api/voice-status.mjs';
 
 // voice-input-v1 host facts for plugins that request audio_read: whether the
@@ -25,7 +25,7 @@ export function voiceDecoderCapabilities(root,{spawnImpl=spawn}={}){
 
 export function createVoiceHostStatus({root,readCapabilities=()=>voiceDecoderCapabilities(root),now=Date.now}){
   let cache,at=0;
-  const generation=id=>{try{return configuration(root).config.plugins[id]?.generation;}catch{return undefined;}};
+  const generation=id=>{try{return pluginSettingsGeneration(root,id);}catch{return undefined;}};
   const lastAttempt=id=>{const value=generation(id);return value?readVoiceAttempt(root,id,value):null;};
   async function decoder(){if(!cache||now()-at>=30000){cache=await readCapabilities();at=now();}return cache;}
   return {

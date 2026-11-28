@@ -1,6 +1,6 @@
 {
   "name": "wechatagent",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "private": true,
   "type": "module",
   "description": "Personal WeChat AI friend with NT reader, WeChat-Hook, OneBot v11 and an existing DSH Desktop",
@@ -51,7 +51,7 @@
     "test:layout": "node --test scripts/test-workspace-layout.mjs scripts/test-extension-page.mjs",
     "test:history": "node --test scripts/test-request-window.mjs scripts/test-window-reply-dedup.mjs scripts/test-history.mjs scripts/test-cost-next.mjs",
     "history:cost": "node scripts/history-cost.mjs",
-    "test:plugins-v2": "node --test scripts/test-plugin-api.mjs scripts/test-plugin-ui-lifecycle.mjs scripts/test-plugin-frame.mjs scripts/test-plugin-contract.mjs scripts/test-source-plugin-zip.mjs scripts/test-fish-notebook-plugin.mjs scripts/test-speech-recognition.mjs scripts/test-voice-input.mjs scripts/test-speech-diagnostics.mjs scripts/test-speech-setup.mjs scripts/test-speech-plugin-standalone.mjs scripts/test-voice-codec.mjs scripts/test-speech-protocol.mjs",
+    "test:plugins-v2": "node --test scripts/test-plugin-api.mjs scripts/test-plugin-ui-lifecycle.mjs scripts/test-plugin-frame.mjs scripts/test-plugin-contract.mjs scripts/test-plugin-dependencies.mjs scripts/test-plugin-capability-view.mjs scripts/test-plugin-hot-reload.mjs scripts/test-plugin-settings-layers.mjs scripts/test-source-plugin-zip.mjs scripts/test-fish-notebook-plugin.mjs scripts/test-speech-recognition.mjs scripts/test-voice-input.mjs scripts/test-speech-diagnostics.mjs scripts/test-speech-setup.mjs scripts/test-speech-plugin-standalone.mjs scripts/test-voice-codec.mjs scripts/test-speech-protocol.mjs",
     "test:fish-notebook-plugin": "node --test scripts/test-fish-notebook-plugin.mjs",
     "test:speech-recognition": "node --test scripts/test-speech-recognition.mjs scripts/test-voice-input.mjs scripts/test-speech-diagnostics.mjs scripts/test-speech-setup.mjs scripts/test-speech-plugin-standalone.mjs scripts/test-voice-codec.mjs scripts/test-speech-protocol.mjs",
     "test:plugin-contract": "node --test scripts/test-plugin-contract.mjs scripts/test-source-plugin-zip.mjs",
@@ -76,5 +76,5 @@
     "sharp": "0.34.5",
     "resedit": "1.7.2"
   },
-  "releaseVersion": "0.4.5"
+  "releaseVersion": "0.4.6"
 }

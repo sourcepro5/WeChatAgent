@@ -1,7 +1,8 @@
 import {pathToFileURL} from 'node:url';
 import {API_VERSION,HOOKS,hostContract} from './contract.mjs';
 
-const tools=new Map(),actions=new Map(),services=new Map(),calls=new Map();let module,scheduled,ready=false,serial=0;
+const tools=new Map(),actions=new Map(),services=new Map(),calls=new Map();let module,scheduled,ready=false,disposing=false,serial=0;
+const settingsOnly=process.argv[4]==='settings-only';
 const send=value=>{if(process.connected&&Buffer.byteLength(JSON.stringify(value))<=2*1024*1024)process.send(value);};
 const service=(call,method,args)=>new Promise((resolve,reject)=>{const id=String(++serial);services.set(id,{resolve,reject});send({type:'service',id,call,method,args});});
 function context(call,data,signal){
@@ -27,7 +28,11 @@ process.on('message',async message=>{
     if(message.error)pending.reject(Error(message.error));else pending.resolve(message.value);return;
   }
   if(message?.type==='dispose'){
-    try{await module?.deactivate?.();await module?.dispose?.();}finally{process.exit(0);}return;
+    if(disposing)return;
+    disposing=true;
+    ready=false;
+    for(const controller of calls.values())controller.abort();
+    try{try{if(!settingsOnly)await module?.deactivate?.();}finally{await module?.dispose?.();}}finally{process.exit(0);}return;
   }
   if(message?.type!=='call'||!ready||typeof message.id!=='string')return;
   const controller=new AbortController();calls.set(message.id,controller);
@@ -51,8 +56,8 @@ try{
     actions.set(def.id,def);return def.id;
   },onSchedule(fn){if(typeof fn!=='function'||scheduled)throw Error('PLUGIN_SCHEDULE_INVALID');scheduled=fn;}});
   if(typeof module.setup!=='function')throw Error('PLUGIN_SETUP_REQUIRED');
-  await module.setup(api);await module.activate?.();
+  await module.setup(api);if(!settingsOnly)await module.activate?.();
   const hooks=Object.keys(module.hooks??{});if(hooks.some(name=>!HOOKS.includes(name)||typeof module.hooks[name]!=='function'))throw Error('PLUGIN_HOOK_INVALID');
   if(!tools.size&&!hooks.length&&!actions.size&&!scheduled)throw Error('PLUGIN_HAS_NO_ACTIONS');
-  ready=true;send({type:'ready',contract:hostContract(),tools:[...tools.values()].map(({id,description,parameters})=>({id,description,parameters})),actions:[...actions.values()].map(({id,description,parameters})=>({id,description,parameters})),scheduled:!!scheduled,hooks});
+  if(!disposing){ready=true;send({type:'ready',contract:hostContract(),tools:[...tools.values()].map(({id,description,parameters})=>({id,description,parameters})),actions:[...actions.values()].map(({id,description,parameters})=>({id,description,parameters})),scheduled:!!scheduled,hooks});}
 }catch(error){send({type:'fatal',error:String(error.message??'PLUGIN_LOAD_FAILED').slice(0,500)});setTimeout(()=>process.exit(1),20);}

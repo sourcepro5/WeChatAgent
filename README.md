@@ -17,7 +17,7 @@
 WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 DeepSeek Harness（DSH），还能通过微信交办已授权的任务。
 有问题可以添加Q群：550582874
 
-**[下载 Windows 安装器](https://github.com/sourcepro5/WeChatAgent/releases/tag/v0.4.5)** · [快速开始](#快速开始) · [语音设置](#语音设置) · [插件下载](#插件安装) · [使用教程](#使用教程) · [发布说明](RELEASE_NOTES.md)
+**[下载 Windows 安装器](https://github.com/sourcepro5/WeChatAgent/releases/tag/v0.4.6)** · [快速开始](#快速开始) · [语音设置](#语音设置) · [插件下载](#插件安装) · [使用教程](#使用教程) · [发布说明](RELEASE_NOTES.md)
 
 
 ## 能做什么
@@ -43,10 +43,10 @@ WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 Deep
 当前兼容版本和安装范围见
 [安装说明](docs/INSTALLER_RELEASE.md)。
 
-**0.4.5 全新安装使用微信 4.2.0.12 x64。** 升级保留已有客户端选择、账号和数据，可在连接设置中切换微信。
+**0.4.6 全新安装使用微信 4.2.0.12 x64。** 升级保留已有客户端选择、账号和数据，可在连接设置中切换微信。
 
 - **原生发送（Hook）**是默认方式。4.2.0.12 已在文件传输助手验收文字、普通图片、原生动画表情和语音气泡的服务器回执。普通图片验收覆盖底层发送 API。4.2 Hook 暂未支持常规文件或引用发送，群聊真实 @ 尚未实发验收。[4.2 适配范围](docs/WECHAT_4_2_0_12.md)
-- **前台模拟输入（实验）**可在“设置 → 连接设置 → 微信发送方式”切换。安装器已内置运行依赖，使用未加载 Hook 的微信发送文字与普通文件。实验性前台录音需要 VB-CABLE，目前限微信 4.2.0.12 的文件传输助手。[前台模式设置](docs/FOREGROUND_INPUT.md)
+- **前台模拟输入（实验）**可在“设置 → 连接设置 → 微信发送方式”切换。安装器已内置运行依赖，使用未加载 Hook 的微信发送文字与普通文件。实验性前台录音需要微信 4.2.0.12 和 VB-CABLE，可回复文件传输助手和已获语音识别插件授权的私聊好友。[前台模式设置](docs/FOREGROUND_INPUT.md)
 
 ## 快速开始
 
@@ -54,7 +54,7 @@ WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 Deep
 
 ### 1. 下载并安装
 
-从 [0.4.5 Release](https://github.com/sourcepro5/WeChatAgent/releases/tag/v0.4.5) 下载 `WeChatAgent-Setup-0.4.5-x64.exe`。同页可下载源码包、插件 ZIP 和 SHA-256 校验清单。
+从 [0.4.6 Release](https://github.com/sourcepro5/WeChatAgent/releases/tag/v0.4.6) 下载 `WeChatAgent-Setup-0.4.6-x64.exe`。同页可下载源码包、插件 ZIP 和 SHA-256 校验清单。
 
 运行安装器，选择安装根目录：
 
@@ -134,14 +134,14 @@ WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 Deep
 
 ## 语音设置
 
-Windows 安装器预置语音识别 API 1.6.0 和语音对话 API 1.7.0，两者默认关闭。在“能力 → 能力目录”打开插件配置。
+Windows 安装器预置语音识别 API 1.6.0 和语音对话 API 1.7.1，两者默认关闭。在“能力 → 能力目录”打开插件配置。
 
 - **语音转文字**。在语音识别 API 填写服务地址、密钥和模型，允许插件运行后用内置短句测试，再为目标聊天授权语音读取。[识别配置](docs/VOICE_INPUT.md)
 - **语音回复**。在语音对话 API 中配置合成服务，选专用 TTS 或 Realtime 朗读，再试听模型与音色。使用 DSH 回复模式时，由当前聊天模型逐轮选择输出形式。需要转写时，可在插件中选择实时识别或单条识别。同一聊天只授权一个转写插件。[对话、提供商和音色设置](docs/VOICE_OUTPUT.md)
 
 ## 插件安装
 
-语音识别 API 1.6.0 和语音对话 API 1.7.0 随 0.4.5 安装器预置，可在「能力 → 能力目录」直接配置，默认关闭。
+语音识别 API 1.6.0 和语音对话 API 1.7.1 随 0.4.6 安装器预置，可在「能力 → 能力目录」直接配置，默认关闭。
 
 ### 下载插件包
 
@@ -150,13 +150,13 @@ Windows 安装器预置语音识别 API 1.6.0 和语音对话 API 1.7.0，两者
 
 | 插件 | 下载 ZIP | 使用说明 |
 | --- | --- | --- |
-| 语音对话 API | [speech-synthesis-1.7.0.zip](optional-extensions/packages/speech-synthesis-1.7.0.zip) | [语音合成、实时和单条转写](docs/VOICE_OUTPUT.md) |
+| 语音对话 API | [speech-synthesis-1.7.1.zip](optional-extensions/packages/speech-synthesis-1.7.1.zip) | [语音合成、实时和单条转写](docs/VOICE_OUTPUT.md) |
 | 语音识别 API | [speech-recognition-1.6.0.zip](optional-extensions/packages/speech-recognition-1.6.0.zip) | [API 配置与语音转写](docs/VOICE_INPUT.md) |
 | 鱼的记事本 | [fish-notebook-1.1.1.zip](optional-extensions/packages/fish-notebook-1.1.1.zip) | [记事本插件说明](docs/FISH_NOTEBOOK.md) |
 
 每个 ZIP 都附有同名的 `.sha256` 校验文件，位于同一目录。安装时直接导入 ZIP，无需解压。
 
-这些插件的当前版本自带页面。语音对话 API 1.7.0 需要 0.4.5 的语音宿主，独立语音识别 API 与鱼的记事本支持 0.4.3 及以上版本。旧版宿主缺少所需能力时会拒绝导入，请先升级主程序。
+这些插件的当前版本自带页面。语音对话 API 1.7.1 需要 0.4.5 及以上的语音宿主，独立语音识别 API 与鱼的记事本支持 0.4.3 及以上版本。旧版宿主缺少所需能力时会拒绝导入，请先升级主程序。
 
 ### 安装步骤
 
@@ -203,7 +203,7 @@ WeChatAgent 插件与 DSH 插件分别管理，安装包不通用。
 
 ### 更新 DSH 后为什么不回复了？
 
-DSH 0.2.2 调整了工具附加流程，WeChatAgent 0.4.2 及更早版本可能在对话开始时报 `turn_error`。升级到 0.4.5 后，准备连接配置，从托盘完整退出并重开 DSH，再启动 WeChatAgent 服务。
+DSH 0.2.2 调整了工具附加流程，WeChatAgent 0.4.2 及更早版本可能在对话开始时报 `turn_error`。升级到 0.4.6 后，准备连接配置，从托盘完整退出并重开 DSH，再启动 WeChatAgent 服务。
 
 ### 切换微信程序时提示版本不匹配？
 

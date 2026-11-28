@@ -111,7 +111,6 @@ add('docs/VOICE_INPUT.md');
 for(const name of ['wechat_voice_input.py','decode-wechat-voice.py','decode-wechat-voice.mjs','voice-send.mjs','voice-synthesis.mjs','realtime-reply.mjs','input-sender.mjs','input-worker.py','input-requirements.txt','setup-input.ps1','wechat_voice_output.py','voice-requirements.txt'])add('scripts/'+name);
 for(const file of ['package.json','LICENSE','PROVENANCE.json','lib/index.mjs','lib/silk.wasm'])add('packages/voice-codec/silk-wasm/'+file);
 add('scripts/pack-plugin.mjs');
-for (const name of ['__init__.py','plugin.json']) add('extensions/wechatagent_voice/'+name);
 for(const bundle of BUNDLED_PLUGINS){
   for(const file of bundle.files)add(bundle.source+'/'+file);
   if(bundle.zip){add(bundle.zip);add(bundle.zip+'.sha256');}

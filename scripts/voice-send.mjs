@@ -4,9 +4,12 @@ import path from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import { encodeVoice, validateSilk, voicePcm } from './decode-wechat-voice.mjs';
 import {VoiceSynthesis,outputFeature} from './voice-synthesis.mjs';
+import { inputSettings } from './input-sender.mjs';
+import { capabilityCandidates } from '../packages/plugin-api/catalog.mjs';
 
 const route = '/api/voice/send';
 const textRoute = '/api/voice/send-text';
+export const PLUGIN_RUNTIME_ROUTE = '/api/voice/plugin-runtime';
 const maxWavBytes = 2 * 1024 * 1024;
 const maxRequestBytes = 4 * Math.ceil(maxWavBytes / 3) + 1024;
 const deliveryPattern = /^[A-Za-z0-9_-]{1,80}$/;
@@ -20,17 +23,51 @@ const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 const localId = value => Number.isSafeInteger(Number(value)) && /^[1-9][0-9]*$/.test(String(value));
 const serverId = value => /^[1-9][0-9]{0,31}$/.test(String(value));
 const fingerprintWindowMs = 60000;
+// Foreground recording: how long a submitted clip is looked for, and how long one send
+// call waits for it before answering "pending".
+const recordedReceiptMs = 60000;
+const recordedReceiptWaitMs = 8000;
+const recordedFullCoverage = 0.9;
 
-function applyHelperMapping(job, mapping) {
-  if (mapping?.operationId !== job.operationId || mapping.state !== 'accepted') return false;
-  const exactTarget = mapping.target === job.wxid;
-  if (!exactTarget && !(mapping.target === undefined && job.wxid === 'filehelper')) return false;
-  const messageId = exactTarget && localId(mapping.localId) ? String(mapping.localId) : undefined;
-  const changed = !job.submitted || Boolean(messageId && !job.localId);
-  job.submitted = true;
-  if (messageId && !job.localId) job.localId = messageId;
-  return changed;
+// Level contour of 16 kHz mono PCM, one byte per 50 ms (dB, 0..90). The reader computes
+// the same contour for a recorded clip and compares the two.
+export function voiceEnvelope(pcm) {
+  const frame = 800, count = Math.floor(pcm.length / 2 / frame), levels = Buffer.alloc(count);
+  for (let index = 0; index < count; index++) {
+    let total = 0;
+    for (let offset = index * frame * 2, end = offset + frame * 2; offset < end; offset += 2) {
+      const value = pcm.readInt16LE(offset);
+      total += value * value;
+    }
+    levels[index] = Math.min(90, Math.floor(20 * Math.log10(Math.sqrt(total / frame) + 1) + 0.5));
+  }
+  return levels;
 }
+const recordTime = value => Number.isSafeInteger(value) && value > 0 ? value : undefined;
+// A console trial to the file transfer helper: the one recording allowed before WeChat's
+// recording input has been proven, because its receipt is what proves it.
+export const trialDelivery = /^trial-[a-f0-9]{32}$/;
+// Who may receive a foreground recording, decided from the live configuration every time it is asked:
+//   - the file transfer helper: anything (trials, replies, API sends);
+//   - a whitelisted private chat that an enabled speech-recognition plugin (voice-input-v1) is
+//     authorized for: model replies (DSH and Realtime deliveries) only;
+//   - a private chat in input.voiceTestTargets: console/API trials only.
+// purpose: 'trial' | 'reply' | 'send'. Returns '' when allowed, otherwise the refusal code.
+export function desktopVoiceProblem(root, project, { wxid, kind, target, purpose }) {
+  if (wxid === 'filehelper') return '';
+  if (kind !== 'private') return 'INPUT_VOICE_FILEHELPER_ONLY';
+  if (!(project?.wechat?.whitelist?.private ?? []).map(String).includes(String(target))) return 'INPUT_TARGET_NOT_ALLOWED';
+  if (purpose === 'trial') {
+    try { return inputSettings(project, root).voiceTestTargets.includes(String(target)) ? '' : 'INPUT_VOICE_FILEHELPER_ONLY'; }
+    catch { return 'INPUT_VOICE_FILEHELPER_ONLY'; }
+  }
+  if (purpose === 'reply') return capabilityCandidates(root, 'voice.transcribe@1', 'wechat:private:' + target).length ? '' : 'INPUT_VOICE_NOT_AUTHORIZED';
+  return 'INPUT_VOICE_FILEHELPER_ONLY';
+}
+const voicePurpose = deliveryId => trialDelivery.test(deliveryId) ? 'trial' : dialogueId.test(deliveryId) ? 'reply' : 'send';
+
+// Receipt results that say something about WeChat's recording input.
+const routeFailures = new Set(['VOICE_RECEIPT_NOT_FOUND', 'VOICE_RECEIPT_OTHER_VOICE']);
 
 function applyNativeMapping(job, mapping) {
   if (!job.receiptAccount || mapping?.operationId !== job.operationId || mapping.target !== job.wxid) return false;
@@ -112,10 +149,11 @@ export class VoiceSend {
     this.active = new Set();
     this.receiptPolls = new Set();
     this.requests = 0;
+    this.recordedWaitMs = recordedReceiptWaitMs;
   }
 
   handle(req, res) {
-    if (req.url !== route && req.url !== textRoute && !req.url?.startsWith(route + '/')) return false;
+    if (req.url !== PLUGIN_RUNTIME_ROUTE && req.url !== route && req.url !== textRoute && !req.url?.startsWith(route + '/')) return false;
     void this.request(req, res).catch(error => {
       const status = error.status ?? (error.message === 'TARGET_MAPPING_AMBIGUOUS_OR_MISSING' ? 409 : 503);
       const code = typeof error.code === 'string' && error.code.startsWith('VOICE_') ? error.code : 'VOICE_BACKEND_UNAVAILABLE';
@@ -136,6 +174,7 @@ export class VoiceSend {
 
   async request(req, res) {
     if (!this.authorized(req.headers.authorization)) throw bad('VOICE_UNAUTHORIZED', 401);
+    if (req.url === PLUGIN_RUNTIME_ROUTE) return this.requestPluginRuntime(req,res);
     const textOnly = req.url === textRoute;
     const id = req.url === route || textOnly ? null : req.url.slice(route.length + 1);
     if (id !== null && !deliveryPattern.test(id)) throw bad('VOICE_INVALID_REQUEST', 400);
@@ -160,6 +199,22 @@ export class VoiceSend {
     }
   }
 
+  async requestPluginRuntime(req,res) {
+    if(req.method==='GET')return json(res,200,this.synthesis.runtimeStatus());
+    if(req.method!=='POST')throw bad('VOICE_METHOD_NOT_ALLOWED',405);
+    if(this.adapter.stopped)throw bad('VOICE_BACKEND_UNAVAILABLE',503);
+    if(this.requests>=4)throw bad('VOICE_SENDER_BUSY',429);
+    req.resume();
+    this.requests++;
+    try{
+      this.adapter.reload();
+      const {account}=await this.adapter.checkNative();
+      if(this.adapter.stopped)throw bad('VOICE_BACKEND_UNAVAILABLE',503);
+      const runtime=await this.synthesis.runtimeFor(account);
+      return json(res,200,await runtime.applyChanges());
+    }finally{this.requests--;}
+  }
+
   file(deliveryId) {
     return path.join(this.directory, sha256(deliveryId) + '.json');
   }
@@ -171,6 +226,7 @@ export class VoiceSend {
           !chatPattern.test('wechat:' + job.kind + ':' + job.target) || !Array.isArray(job.baseline) ||
           !Number.isSafeInteger(job.startedAt) || !Number.isSafeInteger(job.deadline) ||
           (job.localId !== undefined && !localId(job.localId)) ||
+          (job.desktopState !== undefined && !['recording', 'submitted', 'unknown'].includes(job.desktopState)) ||
           (job.silkSha256 !== undefined && !/^[a-f0-9]{64}$/.test(job.silkSha256))) throw bad('VOICE_STATE_INVALID', 503);
       return job;
     } catch (error) {
@@ -231,19 +287,21 @@ export class VoiceSend {
     if (!this.adapter.allowed(kind, target)) throw bad('VOICE_CONVERSATION_NOT_ALLOWED', 403);
   }
 
-  async identity(kind, target, job) {
+  async identity(kind, target, job, { cached = false } = {}) {
     this.checkAllowed(kind, target);
-    const { account, senderAccount, receiptAccount, voiceSenderWxid, voiceSend, voiceTransport, voiceTargets } = await this.adapter.checkNative();
+    const { account, senderAccount, receiptAccount, voiceSenderWxid, voiceSend, voiceTrial, voiceRoute, voiceTransport, voiceTargets } =
+      await (cached && this.adapter.cachedNative ? this.adapter.cachedNative() : this.adapter.checkNative());
     const wxid = await this.adapter.resolveTarget(kind, target);
     this.checkAllowed(kind, target);
+    if (job?.transport && job.transport !== (voiceTransport ?? 'native')) throw bad('VOICE_BACKEND_CHANGED', 409);
     if (job && (job.account !== account || job.wxid !== wxid || job.senderAccount && job.senderAccount !== senderAccount ||
         job.receiptAccount && job.receiptAccount !== receiptAccount)) {
       throw bad('VOICE_ACCOUNT_OR_TARGET_CHANGED', 409);
     }
     if (voiceTargets && !voiceTargets.includes(wxid)) {
-      throw bad(voiceTransport === 'helper' ? 'VOICE_HELPER_TARGET_NOT_ALLOWED' : 'VOICE_HOOK_TARGET_NOT_ALLOWED', 403);
+      throw bad('VOICE_HOOK_TARGET_NOT_ALLOWED', 403);
     }
-    return { account, senderAccount, receiptAccount, voiceSenderWxid, wxid, voiceSend, voiceTransport: voiceTransport ?? 'native' };
+    return { account, senderAccount, receiptAccount, voiceSenderWxid, wxid, voiceSend, voiceTrial: voiceTrial === true, voiceRoute, voiceTransport: voiceTransport ?? 'native' };
   }
 
   async sendText({deliveryId, kind, target, text}) {
@@ -251,11 +309,28 @@ export class VoiceSend {
   }
 
   // Whether this chat can receive a synthesized voice reply right now.
+  // Asked before every model turn, under a short time limit, so it uses the sender's last health
+  // check instead of starting a new one (in input mode that would start a worker and wait for the
+  // desktop lock). The send itself checks everything again. A "no" carries its reason.
   async capability(kind, target) {
     let identity;
-    try { identity = await this.identity(kind, target); } catch { return {voice: false}; }
-    if (!identity.voiceSend || identity.voiceTransport === 'desktop' && identity.wxid !== 'filehelper') return {voice: false};
-    return {voice: this.synthesis.candidates('wechat:' + kind + ':' + target, outputFeature).length === 1};
+    try { identity = await this.identity(kind, target, undefined, { cached: true }); }
+    catch (error) {
+      const code = error?.code ?? error?.message;
+      return {voice: false, reason: /^[A-Z][A-Z0-9_]{2,79}$/.test(code ?? '') ? code : 'SENDER_UNAVAILABLE'};
+    }
+    if (!identity.voiceSend) {
+      const why = identity.voiceTransport === 'desktop' ? this.adapter.status?.foreground_voice_error : '';
+      return {voice: false, reason: /^[A-Z][A-Z0-9_]{2,79}$/.test(why ?? '') ? why : 'VOICE_UNSUPPORTED'};
+    }
+    // The same rule as the send itself, for a model reply in this chat.
+    if (identity.voiceTransport === 'desktop') {
+      this.adapter.reload();
+      const problem = desktopVoiceProblem(this.adapter.directory, this.adapter.project, { wxid: identity.wxid, kind, target, purpose: 'reply' });
+      if (problem) return {voice: false, reason: problem};
+    }
+    const plugins = this.synthesis.candidates('wechat:' + kind + ':' + target, outputFeature).length;
+    return plugins === 1 ? {voice: true} : {voice: false, reason: plugins ? 'VOICE_TTS_PLUGIN_CONFLICT' : 'VOICE_TTS_PLUGIN_DISABLED'};
   }
 
   // A DSH reply chosen as voice. The bridge's 64-hex delivery ID names one
@@ -324,10 +399,20 @@ export class VoiceSend {
   }
 
   // Text-to-voice through the chat's voice-output-v1 plugin, then the native send.
+  desktopTarget(identity, kind, target, deliveryId) {
+    this.adapter.reload();
+    return !desktopVoiceProblem(this.adapter.directory, this.adapter.project, { wxid: identity.wxid, kind, target, purpose: voicePurpose(deliveryId) });
+  }
+
+  // Replies need a proven route; a desktop trial needs only the cable and the switch.
+  mayRecord(identity, deliveryId) {
+    return identity.voiceSend || identity.voiceTransport === 'desktop' && identity.voiceTrial && trialDelivery.test(deliveryId);
+  }
+
   async generateAndSend({deliveryId, kind, target, text}, permitted = () => true) {
     const identity = await this.identity(kind, target);
-    if (!identity.voiceSend) throw bad('VOICE_UNSUPPORTED', 501);
-    if (identity.voiceTransport === 'desktop' && identity.wxid !== 'filehelper') throw bad('VOICE_FILEHELPER_ONLY', 403);
+    if (!this.mayRecord(identity, deliveryId)) throw bad(identity.voiceTrial ? 'VOICE_ROUTE_UNVERIFIED' : 'VOICE_UNSUPPORTED', identity.voiceTrial ? 409 : 501);
+    if (identity.voiceTransport === 'desktop' && !this.desktopTarget(identity, kind, target, deliveryId)) throw bad('VOICE_FILEHELPER_ONLY', 403);
     if (!permitted()) throw bad('VOICE_TTS_PERMISSION_CHANGED', 403);
     const key = 'wechat:' + kind + ':' + target;
     const selected = this.synthesis.selected(key, outputFeature);
@@ -356,11 +441,10 @@ export class VoiceSend {
   async send({ deliveryId, kind, target, wav }, prepared, authorized = () => true) {
     const adapter = this.adapter;
     const identity = await this.identity(kind, target, prepared);
-    if (!identity.voiceSend) throw bad('VOICE_UNSUPPORTED', 501);
+    if (!this.mayRecord(identity, deliveryId)) throw bad(identity.voiceTrial ? 'VOICE_ROUTE_UNVERIFIED' : 'VOICE_UNSUPPORTED', identity.voiceTrial ? 409 : 501);
     if (prepared && prepared.transport !== identity.voiceTransport) throw bad('VOICE_BACKEND_CHANGED', 409);
     const desktop = identity.voiceTransport === 'desktop';
-    const helper = identity.voiceTransport === 'helper';
-    if (desktop && identity.wxid !== 'filehelper') throw bad('VOICE_FILEHELPER_ONLY', 403);
+    if (desktop && !this.desktopTarget(identity, kind, target, deliveryId)) throw bad('VOICE_FILEHELPER_ONLY', 403);
     const pcm = desktop ? voicePcm(wav) : null;
     if (pcm && pcm.length > 59 * 32000) throw bad('VOICE_DESKTOP_DURATION_LIMIT', 400);
     const encoded = desktop ? null : await encodeVoice(wav);
@@ -374,7 +458,7 @@ export class VoiceSend {
     try {
       const rows = await adapter.messages(identity.wxid);
       const current = await this.identity(kind, target, identity);
-      if (!current.voiceSend) throw bad('VOICE_UNSUPPORTED', 501);
+      if (!this.mayRecord(current, deliveryId)) throw bad(current.voiceTrial ? 'VOICE_ROUTE_UNVERIFIED' : 'VOICE_UNSUPPORTED', current.voiceTrial ? 409 : 501);
       if (current.voiceTransport !== identity.voiceTransport) throw bad('VOICE_BACKEND_CHANGED', 409);
       if (!authorized()) throw bad('VOICE_TTS_PERMISSION_CHANGED', 403);
       const startedAt = Date.now();
@@ -388,10 +472,21 @@ export class VoiceSend {
         baseline: rows.map(row => row.localId).filter(localId).map(String),
       };
       if (prepared) job.synthesisState = 'ready';
-      if (helper || job.receiptAccount) {
+      if (job.receiptAccount) {
         const { start, end } = validateSilk(encoded.silk);
         job.silkSha256 = sha256(encoded.silk.subarray(start, end));
         job.baselineServerIds = rows.map(row => String(row.serverId)).filter(serverId);
+      }
+      if (desktop) {
+        // Saved before the record key is pressed: what was in the chat, whose reader
+        // account this is, and the level contour of the clip. After a crash this record
+        // says "a recording may have been sent"; it is never recorded a second time.
+        job.baselineServerIds = rows.map(row => String(row.serverId)).filter(serverId);
+        job.readerAccount = adapter.ownWxid;
+        job.envelope = voiceEnvelope(pcm).toString('base64url');
+        job.desktopState = 'recording';
+        // How WeChat's input was known when this clip was recorded.
+        job.voiceRoute = current.voiceRoute || undefined;
       }
       this.save(job, !prepared);
       if (prepared) prepared.synthesisState = 'ready';
@@ -399,20 +494,48 @@ export class VoiceSend {
       let result;
       try {
         result = await adapter.native('/SendVoiceMsg', {
-          wxidorgid: job.wxid, operationId: job.operationId, ...audio,
+          wxidorgid: job.wxid, operationId: job.operationId, ...audio, ...(desktop ? { voicePurpose: voicePurpose(deliveryId) } : {}),
           ...(current.voiceSenderWxid ? {accountWxid: current.voiceSenderWxid} : {}),
         }, job.senderAccount ?? job.account);
       } catch (error) {
-        if (/^API_HTTP_(400|401|403|409|413|429)$/.test(error.message)) job.rejected = true;
+        if (/^API_HTTP_(400|401|403|409|413|429)$/.test(error.message)) {
+          // Refused before the record key went down: nothing was sent.
+          job.rejected = true;
+          if (/^[A-Z][A-Z0-9_]{2,79}$/.test(error.senderCode ?? '')) job.rejectionCode = error.senderCode;
+        } else if (desktop) {
+          // The key was pressed, or the worker was lost: a clip may be on its way.
+          job.desktopState = 'unknown';
+          if (/^[A-Z][A-Z0-9_]{2,79}$/.test(error.senderCode ?? '')) job.interruption = error.senderCode;
+          job.recordStartedAt = recordTime(error.detail?.recordStartedAt);
+          job.recordEndedAt = recordTime(error.detail?.recordEndedAt);
+        }
       }
       if (job.receiptAccount) applyNativeMapping(job, result);
       else {
         if (Number.isInteger(result?.ret) && result.ret !== 0) job.rejected = true;
-        if (helper) applyHelperMapping(job, result);
-        else if (result?.ret === 0 && localId(result.localId)) job.localId = String(result.localId);
+        if (result?.ret === 0 && localId(result.localId)) job.localId = String(result.localId);
       }
-      if (desktop) job.deadline = Date.now();
+      if (desktop && !job.rejected) {
+        if (result?.ret === 0) {
+          job.submitted = true;
+          job.desktopState = 'submitted';
+          job.recordStartedAt = recordTime(result.recordStartedAt);
+          job.recordEndedAt = recordTime(result.recordEndedAt);
+        } else job.desktopState = 'unknown';
+        job.submittedAt = Date.now();
+        job.deadline = job.submittedAt + (adapter.receiptOverride ?? recordedReceiptMs);
+      }
       if (job.rejected || job.localId || job.submitted || desktop) this.save(job);
+      if (desktop && !job.rejected) {
+        // A recording usually reaches the database within a few seconds.
+        const until = Math.min(job.deadline, Date.now() + this.recordedWaitMs);
+        while (!job.confirmed && !adapter.stopped) {
+          await this.checkRecordedReceipt(job);
+          if (job.confirmed || job.localId || Date.now() + 800 >= until) break;
+          await sleep(800);
+        }
+        this.noteRoute(job);
+      }
       return this.response(job);
     } finally {
       adapter.targetsSending.delete(key);
@@ -429,20 +552,24 @@ export class VoiceSend {
     }
     if (job.rejected || job.confirmed || ['synthesizing', 'failed'].includes(job.synthesisState)) return this.response(job);
     const transport = job.transport ?? 'native';
-    const needsMapping = !job.localId && (transport === 'native' || transport === 'helper');
+    const needsMapping = !job.localId && transport === 'native';
     if (needsMapping && identity.voiceSend && identity.voiceTransport === transport) {
       // A lost submit response is recovered by reading the backend's operation mapping.
       const mapping = await this.adapter.native(nativeReceiptRoute + job.operationId, undefined, job.senderAccount ?? job.account).catch(() => null);
       if (mapping?.operationId === job.operationId) {
-        if (transport === 'helper') {
-          if (applyHelperMapping(job, mapping)) this.save(job);
-        } else if (job.receiptAccount) {
+        if (job.receiptAccount) {
           if (applyNativeMapping(job, mapping)) this.save(job);
         } else if (localId(mapping.localId)) {
           job.localId = String(mapping.localId);
           this.save(job);
         }
       }
+    }
+    if (transport === 'desktop') {
+      // Only the original receipt is looked for; this path never records again.
+      if (!job.localId) await this.checkRecordedReceipt(job);
+      this.noteRoute(job);
+      return this.response(job);
     }
     if (!job.localId) {
       if (!job.rejected && job.submitted && job.silkSha256) await this.checkContentReceipt(job);
@@ -481,6 +608,88 @@ export class VoiceSend {
     this.confirm(job);
   }
 
+  // What a foreground clip proves about WeChat's recording input. Found with matching audio
+  // (whole or cut short): WeChat records from CABLE Output. A normal recording that produced
+  // no message, or a message with other audio, when the search is over: it does not, or the
+  // shortcut is wrong. Interrupted recordings prove nothing either way.
+  noteRoute(job) {
+    if (job.transport !== 'desktop' || job.routeNoted || job.rejected) return;
+    let state, reason;
+    if ((job.confirmed || job.truncated) && job.receiptSource === 'recorded-audio') state = 'verified';
+    else if (job.desktopState === 'submitted' && Date.now() >= job.deadline && routeFailures.has(job.receiptNote)) [state, reason] = ['failed', job.receiptNote];
+    else return;
+    let executable;
+    try { executable = inputSettings(this.adapter.project, this.adapter.directory).wechatExecutable; } catch { return; }
+    const file = path.join(this.adapter.directory, 'state', 'input', 'voice-route.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    replaceFile(file, JSON.stringify({ version: 1, executable, account: job.account, state, ...(reason ? { reason } : {}),
+      systemRoute: job.voiceRoute === 'system' ? 'cable' : 'physical', at: Date.now(), deliveryId: job.deliveryId }));
+    job.routeNoted = true;
+    this.save(job);
+  }
+
+  claimFile(job, messageId) {
+    return path.join(this.directory, 'recorded-claims', sha256(JSON.stringify([job.account, job.wxid, String(messageId)])));
+  }
+
+  // The receipt of a foreground recording. A new voice message at about the right time
+  // proves nothing: the user may have sent one by hand. The reader decodes each new
+  // outgoing voice message of this account in this chat and compares its level contour
+  // with the clip that was played; it must be the only clear match, have a new local ID
+  // and a non-zero server ID, and must not belong to another delivery.
+  async checkRecordedReceipt(job) {
+    if (job.transport !== 'desktop' || job.rejected || job.confirmed || job.localId || !job.desktopState || !job.envelope ||
+        !job.readerAccount || this.adapter.ownWxid !== job.readerAccount) return;
+    const note = code => { if (job.receiptNote !== code) { job.receiptNote = code; this.save(job); } };
+    // Under a second and a half there is too little audio to tell one clip from another.
+    if (Buffer.from(job.envelope, 'base64url').length < 30) return note('VOICE_RECEIPT_TOO_SHORT');
+    const from = job.recordStartedAt ?? job.startedAt;
+    const to = job.recordEndedAt ?? job.submittedAt ?? job.startedAt + 80000;
+    const after = Math.floor(from / 1000) - 2, before = Math.floor(to / 1000) + 30;
+    const query = new URLSearchParams({
+      // Padded, so a strict base64 decoder accepts it as well.
+      talker: job.wxid, account: job.readerAccount, envelope: job.envelope + '='.repeat((4 - job.envelope.length % 4) % 4),
+      after: String(after), before: String(before), baseline: job.baseline.slice(-100).join(','),
+    });
+    let refused = false;
+    const result = await this.adapter.reader('/api/v1/recorded-voice-receipt?' + query).catch(error => { refused = /^API_HTTP_4\d\d$/.test(error?.message ?? ''); return null; });
+    // The reader refused the question itself: say so instead of waiting silently.
+    if (!result) return refused ? note('VOICE_RECEIPT_QUERY_REJECTED') : undefined;
+    const match = result.match;
+    if (!match) {
+      const reasons = { none: 'VOICE_RECEIPT_NOT_FOUND', mismatch: 'VOICE_RECEIPT_OTHER_VOICE', ambiguous: 'VOICE_RECEIPT_AMBIGUOUS',
+        unreadable: 'VOICE_RECEIPT_AUDIO_PENDING', 'no-server-id': 'VOICE_RECEIPT_SERVER_PENDING' };
+      if (reasons[result.reason]) note(reasons[result.reason]);
+      return;
+    }
+    if (!localId(match.localId) || job.baseline.includes(String(match.localId)) ||
+        !serverId(match.serverId) || job.baselineServerIds?.includes(String(match.serverId)) ||
+        !Number.isSafeInteger(match.createTime) || match.createTime < after || match.createTime > before ||
+        typeof match.coverage !== 'number') return;
+    await this.identity(job.kind, job.target, job);
+    // One message confirms one delivery.
+    const claim = this.claimFile(job, match.localId);
+    fs.mkdirSync(path.dirname(claim), { recursive: true });
+    try { fs.writeFileSync(claim, job.deliveryId, { flag: 'wx', flush: true, mode: 0o600 }); }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (fs.readFileSync(claim, 'utf8') !== job.deliveryId) return note('VOICE_RECEIPT_CLAIMED');
+    }
+    job.localId = String(match.localId);
+    job.serverMessageId = String(match.serverId);
+    job.receiptSource = 'recorded-audio';
+    job.recordedMs = Number.isSafeInteger(match.durationMs) ? match.durationMs : undefined;
+    if (match.coverage < recordedFullCoverage) {
+      // The message exists but holds only part of the clip: sent, and cut short.
+      job.truncated = true;
+      job.receiptNote = 'VOICE_RECEIPT_TRUNCATED';
+      this.save(job);
+      return;
+    }
+    delete job.receiptNote;
+    this.confirm(job);
+  }
+
   confirm(job) {
     job.confirmed = true;
     this.save(job);
@@ -490,11 +699,21 @@ export class VoiceSend {
   response(job) {
     const result = { deliveryId: job.deliveryId, durationMs: job.durationMs };
     if (job.synthesisState === 'failed') return {...result, status: 'rejected', error: job.synthesisError};
-    if (job.rejected) return { ...result, status: 'rejected', error: 'VOICE_NATIVE_REJECTED' };
+    if (job.rejected) return { ...result, status: 'rejected', error: 'VOICE_NATIVE_REJECTED', ...(job.rejectionCode ? { reason: job.rejectionCode } : {}) };
     if (job.confirmed) return {
       ...result, status: 'confirmed', messageId: job.localId, receipt: 'wechat-server-id',
-      ...(job.serverMessageId ? { serverMessageId: job.serverMessageId, receiptSource: 'silk-sha256' } : {}),
+      ...(job.serverMessageId ? { serverMessageId: job.serverMessageId, receiptSource: job.receiptSource ?? 'silk-sha256' } : {}),
     };
-    return { ...result, ...(job.submitted ? { submitted: true } : {}), status: Date.now() < job.deadline ? 'pending' : 'unconfirmed' };
+    // Foreground recording: say whether the key was released normally ("submitted") or the
+    // recording was interrupted ("unknown"), and what the receipt search has found so far.
+    const recording = job.desktopState ? {
+      submitState: job.desktopState === 'submitted' ? 'submitted' : 'unknown',
+      ...(job.interruption ? { interruption: job.interruption } : {}),
+      ...(job.receiptNote ? { receiptNote: job.receiptNote } : {}),
+      ...(job.truncated ? { truncated: true, messageId: job.localId, serverMessageId: job.serverMessageId } : {}),
+    } : {};
+    // A clip that was cut short was sent, but not as intended: it stays unconfirmed.
+    const waiting = Date.now() < job.deadline && !job.truncated;
+    return { ...result, ...(job.submitted ? { submitted: true } : {}), ...recording, status: waiting ? 'pending' : 'unconfirmed' };
   }
 }

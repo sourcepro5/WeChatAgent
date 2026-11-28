@@ -80,7 +80,14 @@ function Get-PortBindings([int]$Port) {
     }
     # These services bind IPv4 loopback. A separate IPv6-only listener may
     # legitimately share the number; the IPv4 bind probe remains final.
-    return @($connections | Where-Object { [string]$_.State -in @('Listen','Bound') -and $_.LocalAddress -in @('127.0.0.1','0.0.0.0') })
+    $connections | Where-Object {
+        if ($_.LocalAddress -notin @('127.0.0.1','0.0.0.0')) { return $false }
+        $state = [string]$_.State
+        if ($state -in @('Listen','Bound')) { return $true }
+        # Some Windows systems omit the TCP state (raw value 0). A local
+        # endpoint without a peer still reserves the port for its owner.
+        return $state -in @('','0') -and $_.RemotePort -eq 0 -and $_.OwningProcess -gt 0
+    }
 }
 function Assert-PortBindable([string]$Name,[int]$Port) {
     $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,$Port)
@@ -93,19 +100,28 @@ function Assert-PortBindable([string]$Name,[int]$Port) {
     } finally { $listener.Stop() }
 }
 function Test-ServiceReady([string]$Name,[int]$Port,[int]$ExpectedProcessId) {
-    $listeners=@(Get-PortBindings $Port | Where-Object { [string]$_.State -eq 'Listen' })
-    if(-not $listeners.Count){return $false}
-    $owners=@($listeners | Select-Object -ExpandProperty OwningProcess -Unique)
+    $endpoints=@(Get-PortBindings $Port | Where-Object { [string]$_.State -ne 'Bound' })
+    if(-not $endpoints.Count){return $false}
+    $owners=@($endpoints | Select-Object -ExpandProperty OwningProcess -Unique)
     if(@($owners | Where-Object {[int]$_ -ne $ExpectedProcessId}).Count){throw ('SERVICE_PORT_OWNER_MISMATCH service='+$Name+' port='+$Port+' expectedPid='+$ExpectedProcessId+' owners='+($owners -join ','))}
+    if ($Name -eq 'reader') {
+        try {
+            $api = Get-Content -LiteralPath (Join-Path $stateDir 'wechat-io-config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            if (-not $api.reader_token) { return $false }
+            $health = Invoke-RestMethod -Uri ('http://127.0.0.1:'+$Port+'/api/v1/reader/status') -Headers @{Authorization='Bearer '+$api.reader_token} -TimeoutSec 1
+            return $health.success -eq $true -and $health.backend -eq 'weflow-cli-nt' -and [bool]$health.ownWxid -and [bool]$health.accountDirectory
+        } catch { return $false }
+    }
     if($Name -eq 'adapter'){
         try{$health=Invoke-RestMethod -Uri ('http://127.0.0.1:'+$Port+'/status') -TimeoutSec 1}catch{return $false}
         $healthPid=0
-        if(-not [int]::TryParse([string]$health.pid,[ref]$healthPid) -or $health.project -ne 'WeChatAgent' -or $health.component -ne 'adapter' -or $health.statusVersion -ne 1 -or $health.backend -notin @('wechat-hook','wechat-input','wechat-helper') -or ($script:expectedSender -and $health.backend -ne $script:expectedSender) -or $healthPid -ne $ExpectedProcessId -or $health.projectRoot -isnot [string]){throw ('ADAPTER_IDENTITY_MISMATCH port='+$Port+' expectedPid='+$ExpectedProcessId)}
+        if(-not [int]::TryParse([string]$health.pid,[ref]$healthPid) -or $health.project -ne 'WeChatAgent' -or $health.component -ne 'adapter' -or $health.statusVersion -ne 1 -or $health.backend -notin @('wechat-hook','wechat-input') -or ($script:expectedSender -and $health.backend -ne $script:expectedSender) -or $healthPid -ne $ExpectedProcessId -or $health.projectRoot -isnot [string]){throw ('ADAPTER_IDENTITY_MISMATCH port='+$Port+' expectedPid='+$ExpectedProcessId)}
         $sameRoot=$false;try{$sameRoot=[IO.Path]::GetFullPath($health.projectRoot).TrimEnd('\','/') -eq [IO.Path]::GetFullPath($root).TrimEnd('\','/')}catch{}
         if(-not $sameRoot){throw ('ADAPTER_IDENTITY_MISMATCH port='+$Port+' expectedPid='+$ExpectedProcessId)}
         return $health.ready -eq $true
     }
-    return $true
+    if (@($endpoints | Where-Object { [string]$_.State -eq 'Listen' }).Count) { return $true }
+    return (Test-Port $Port)
 }
 function Start-ServiceProcess([string]$Name,[string]$Exe,[string]$Arguments,[string]$Directory,[string]$Marker,[int]$Port,[bool]$Visible) {
     $bindings=@(Get-PortBindings $Port)
@@ -141,8 +157,7 @@ function Start-ServiceProcess([string]$Name,[string]$Exe,[string]$Arguments,[str
 function Show-Status($Config) {
     $hookSender = $Config.runtime.sender -eq 'wechat-hook'
     $inputSender = $Config.runtime.sender -eq 'wechat-input'
-    $helperSender = $Config.runtime.sender -eq 'wechat-helper'
-    Write-Output ($(if ($inputSender) { 'Sender: wechat-input (foreground keyboard, no OCR)' } elseif ($helperSender) { 'Sender: wechat-helper (Helper text and voice, experimental)' } else { 'Sender: wechat-hook (native HTTP)' }))
+    Write-Output ($(if ($inputSender) { 'Sender: wechat-input (foreground keyboard, no OCR)' } else { 'Sender: wechat-hook (native HTTP)' }))
     foreach ($property in $Config.ports.PSObject.Properties) { Write-Output ($property.Name + ': ' + (Test-Port ([int]$property.Value))) }
     $wechatRunning = [bool](Get-Process Weixin,WeChat -ErrorAction SilentlyContinue)
     Write-Output ('WeChat desktop running: ' + $wechatRunning)
@@ -174,12 +189,6 @@ function Show-Status($Config) {
             Write-Output ('Hook version: '+$status.version)
             if ($status.last_error) { Write-Output ('Hook last error: '+$status.last_error) }
         }
-        if ($helperSender) {
-            Write-Output ('Helper connected: '+$status.sender_connected)
-            Write-Output ('Helper text send: '+$status.native_text_send)
-            Write-Output ('Helper voice send: '+$status.native_voice_send)
-            if ($status.last_error) { Write-Output ('Helper last error: '+$status.last_error) }
-        }
         if ($inputSender) {
             Write-Output ('Input sender connected: '+$status.sender_connected)
             Write-Output ('Input account verified: '+$status.sender_account_verified)
@@ -197,7 +206,6 @@ $config = Get-Content (Join-Path $root 'config\wechatagent.json') -Raw -Encoding
 $script:expectedSender = $config.runtime.sender
 $hookSender = $config.runtime.sender -eq 'wechat-hook'
 $inputSender = $config.runtime.sender -eq 'wechat-input'
-$helperSender = $config.runtime.sender -eq 'wechat-helper'
 if ($Action -eq 'prepare') { exit 0 }
 if ($Action -eq 'status') { Show-Status $config; exit 0 }
 if ($Action -eq 'restart') { Stop-Services }
@@ -237,10 +245,6 @@ try {
     if ($sync.ExitCode -ne 0) {
         $detail = (Get-Content (Join-Path $stateDir 'logs\sync.stderr.log') -Raw).Trim()
         throw ('WeFlow account/API verification failed: ' + $detail + '. Open WeFlow settings; details: state/logs/sync.stderr.log')
-    }
-    if ($helperSender) {
-        & $node (Join-Path $PSScriptRoot 'hook-onebot.mjs') --check
-        if ($LASTEXITCODE -ne 0) { throw 'HELPER_SENDER_NOT_READY: Start Helper with the wechatagent_voice plugin (token_file state/helper-voice.token), connect the selected WeChat 4.2.0.12 account, then start again. Helper must report both text and voice sending. See the error above.' }
     }
     if ($inputSender) {
         & $node (Join-Path $PSScriptRoot 'hook-onebot.mjs') --check

@@ -28,6 +28,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from wechat_files import FILE_TYPE, parse_file_message, FileCatalog
 from wechat_voice_input import VoiceCatalog, voice_info, load_voice_blob, audio_result, silk_frame_digest
+from wechat_voice_input import decode_envelope, recorded_similarity, required_score, RECORDED_OTHER_SCORE, ENVELOPE_MIN_FRAMES, ENVELOPE_MAX_EXTRA
 from wechat_media import clean_account_wxid, image_cache_current
 from wechat_forwarded import FORWARD_TYPE, parse_forwarded_record
 from wechat_quote import QUOTE_TYPE, parse_quote_reply
@@ -125,6 +126,25 @@ def conversation_id(talker, names):
     return onebot_id(identity)
 
 
+def message_event_id(talker, message):
+    return hashlib.sha256(json.dumps([talker, message.get('serverId'),
+        message.get('localId'), message.get('createTime')], separators=(',', ':')).encode()).hexdigest()
+
+
+def quote_delivery_row(talker, message, own_wxid):
+    server_id = str(message.get('serverId') or '')
+    row = {'localId': message.get('localId'), 'createTime': message.get('createTime'),
+           'serverId': server_id}
+    if message.get('localType') == 1 and message.get('isSend') in (False, 0) and re.fullmatch(r'[1-9][0-9]{0,19}', server_id):
+        row['sourceId'] = message_event_id(talker, message)
+    if (message.get('isSend') in (True, 1) and message.get('senderUsername') == own_wxid
+            and message.get('localType') in (49, QUOTE_TYPE)):
+        quote = parse_quote_reply(message.get('fullText'))
+        if quote and not quote['truncated'] and quote['reference']['conversationId'] == talker and quote['reference']['kind'] == '1':
+            row['quote'] = {'text': quote['reply'], 'referenceServerId': quote['reference']['messageId']}
+    return row
+
+
 def push_payload(talker, message, names, own_wxid, identity=None):
     sender = message.get('senderUsername', '')
     if message.get('isSend'):
@@ -152,8 +172,7 @@ def push_payload(talker, message, names, own_wxid, identity=None):
     if not content.strip():
         return None
     group = '@chatroom' in talker
-    rawid = hashlib.sha256(json.dumps([talker, message.get('serverId'),
-        message.get('localId'), message.get('createTime')], separators=(',', ':')).encode()).hexdigest()
+    rawid = message_event_id(talker, message)
     return {'event': 'message.new', 'sessionId': talker,
         **({'conversationId': identity} if identity is not None else {}),
         'sessionType': 'group' if group else 'private', 'rawid': rawid,
@@ -454,6 +473,80 @@ class Reader:
             if talker not in self.selected_talkers() or not self.sticker_account_active():
                 raise PermissionError('Voice receipt is not authorized')
             return {'localId': row['localId'], 'serverId': server_id, 'createTime': row['createTime']}
+        finally:
+            self.voice_slots.release()
+
+    def decode_voice_pcm(self, raw):
+        """16 kHz mono PCM of one stored voice clip."""
+        import io
+        import wave
+        try:
+            process = subprocess.run([sys.executable, '-B', str(self.root/'scripts/decode-wechat-voice.py')],
+                                     input=json.dumps({'b64': base64.b64encode(raw).decode('ascii')}), text=True,
+                                     encoding='utf-8', capture_output=True, timeout=8)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError('VOICE_DECODE_TIMEOUT') from None
+        if process.returncode:
+            raise RuntimeError('VOICE_DECODE_FAILED')
+        wav = base64.b64decode(json.loads(process.stdout)['b64'], validate=True)
+        with wave.open(io.BytesIO(wav), 'rb') as audio:
+            return audio.readframes(audio.getnframes())
+
+    def match_recorded_voice(self, talker, account, after, before, excluded, envelope):
+        """Find the outgoing voice message that is a recording of a clip this program played.
+
+        A foreground recording has no byte fingerprint: WeChat records and encodes it. The
+        candidates are the new outgoing voice messages of this account in this chat and time
+        window; each is decoded and its level contour compared with the played clip. Only one
+        clear match with a server ID is returned. A voice message that merely arrived at the
+        right time, such as one the user sent by hand, does not match."""
+        if account != self.own_wxid or talker not in self.selected_talkers() or not self.sticker_account_active():
+            raise PermissionError('Voice receipt is not authorized')
+        sender_wxid = clean_account_wxid(account) if account.lower() == self.account.name.lower() else account
+        if not self.voice_slots.acquire(blocking=False):
+            return {'match': None, 'reason': 'busy', 'candidates': 0}
+        try:
+            deadline = time.monotonic()+6
+            rows = self.messages(talker, limit=101, from_time=after, to_time=before)
+            if len(rows) >= 101:
+                return {'match': None, 'reason': 'ambiguous', 'candidates': len(rows)}
+            candidates = [row for row in rows if row.get('localType') == 34 and row.get('isSend') == 1
+                          and row.get('senderUsername') == sender_wxid and type(row.get('localId')) is int
+                          and row['localId'] > 0 and row['localId'] not in excluded
+                          and type(row.get('createTime')) is int and after <= row['createTime'] <= before]
+            if not candidates:
+                return {'match': None, 'reason': 'none', 'candidates': 0}
+            if len(candidates) > 4 or len({row['localId'] for row in candidates}) != len(candidates):
+                return {'match': None, 'reason': 'ambiguous', 'candidates': len(candidates)}
+            scored = []
+            for row in candidates:
+                try:
+                    raw = load_voice_blob(self.account, {'talker': talker, 'localId': row['localId'],
+                                                        'passphrase': self.passphrase}, nt, deadline=deadline)
+                    pcm = self.decode_voice_pcm(raw)
+                except RuntimeError:
+                    # A clip that cannot be read yet could be the recording: decide later.
+                    return {'match': None, 'reason': 'unreadable', 'candidates': len(candidates)}
+                score, coverage, frames, total = recorded_similarity(envelope, pcm)
+                # A much longer recording is something else, however its first seconds sound.
+                same = score >= required_score(frames) and total <= len(envelope) + ENVELOPE_MAX_EXTRA
+                scored.append((score, coverage, len(pcm) // 32, row, same))
+            matching = [item for item in scored if item[4]]
+            others = [item for item in scored if not item[4]]
+            if not matching:
+                return {'match': None, 'reason': 'mismatch', 'candidates': len(candidates)}
+            if len(matching) != 1 or any(item[0] >= RECORDED_OTHER_SCORE for item in others):
+                return {'match': None, 'reason': 'ambiguous', 'candidates': len(candidates)}
+            score, coverage, duration_ms, row, _ = matching[0]
+            server_id = str(row.get('serverId', ''))
+            if not re.fullmatch(r'[1-9][0-9]{0,31}', server_id):
+                # Written locally but not yet accepted by the server.
+                return {'match': None, 'reason': 'no-server-id', 'candidates': len(candidates)}
+            if talker not in self.selected_talkers() or not self.sticker_account_active():
+                raise PermissionError('Voice receipt is not authorized')
+            return {'match': {'localId': row['localId'], 'serverId': server_id, 'createTime': row['createTime'],
+                              'score': round(score, 3), 'coverage': round(coverage, 3), 'durationMs': duration_ms},
+                    'reason': 'matched', 'candidates': len(candidates)}
         finally:
             self.voice_slots.release()
 
@@ -1029,6 +1122,13 @@ def serve(reader, port, token):
                 elif url.path == '/api/v1/messages':
                     talker = query.get('talker', [''])[0]
                     self.respond({'success': True, 'messages': reader.messages(talker, limit) if talker else []})
+                elif url.path == '/api/v1/quote-delivery':
+                    talker = query.get('talker', [''])[0]
+                    if not group_username(talker):
+                        raise PermissionError('Quote delivery requires an allowed group')
+                    rows = [quote_delivery_row(talker, message, reader.own_wxid)
+                            for message in reader.messages(talker, limit)]
+                    self.respond({'success': True, 'messages': rows})
                 elif url.path == '/api/v1/outgoing-voice-receipt':
                     talker = query.get('talker', [''])[0]
                     account = query.get('account', [''])[0]
@@ -1045,6 +1145,22 @@ def serve(reader, port, token):
                         return
                     match = reader.match_outgoing_voice(talker, account, int(after), int(before), set(map(int, excluded)), digest)
                     self.respond({'success': True, 'match': match})
+                elif url.path == '/api/v1/recorded-voice-receipt':
+                    talker = query.get('talker', [''])[0]
+                    account = query.get('account', [''])[0]
+                    after = query.get('after', [''])[0]
+                    before = query.get('before', [''])[0]
+                    baseline = query.get('baseline', [''])[0]
+                    excluded = baseline.split(',') if baseline else []
+                    # Node writes base64url without "=" padding; accept both forms.
+                    envelope = decode_envelope(query.get('envelope', [''])[0])
+                    if (not ENVELOPE_MIN_FRAMES <= len(envelope) <= 1200 or max(envelope) > 90 or
+                            not all(re.fullmatch(r'[1-9][0-9]{0,9}', value) for value in (after, before)) or
+                            not 0 <= int(before)-int(after) <= 240 or len(excluded) > 100 or
+                            not all(re.fullmatch(r'[1-9][0-9]{0,15}', value) for value in excluded)):
+                        self.respond({'success': False, 'error': 'Invalid voice receipt query'}, 400)
+                        return
+                    self.respond({'success': True, **reader.match_recorded_voice(talker, account, int(after), int(before), set(map(int, excluded)), envelope)})
                 elif url.path == '/api/v1/reader/status':
                     self.respond({'success': True, 'backend': 'weflow-cli-nt', 'lastPoll': reader.last_poll,
                         'lastError': reader.last_error, 'subscribers': len(reader.clients), 'pushed': reader.pushed,

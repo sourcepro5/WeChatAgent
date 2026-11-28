@@ -68,7 +68,8 @@ test('the real ZIP works on a copied unchanged host with no bundled preset modul
   runtime=new PluginRuntime({root:workspace,accountScope:'fixture-account',readAudio:async(_id,_chat,_plugin,options)=>{assert.equal(options.format,'wav');return {...audio,id};}});
   await runtime.sync();assert(runtime.list().some(item=>item.id===manifest.id&&item.loaded));
   const preview=installer.inspect({name:'speech.zip',zip:bytes.toString('base64')});assert.notEqual(preview.installedVersion,null);installer.install({...preview,replace:true});
-  const upgraded=catalog.configuration(workspace).config.plugins['speech-recognition'];assert.equal(upgraded.enabled,false);assert.deepEqual(upgraded.permissions,[]);assert.deepEqual(upgraded.chats,[chat]);assert.equal(upgraded.settings.apiKey,'fixture-key');assert.equal(upgraded.settings.apiProtocol,'auto');
+  const upgraded=catalog.configuration(workspace).config.plugins['speech-recognition'];assert.equal(upgraded.enabled,false);assert.deepEqual(upgraded.permissions,[]);assert.deepEqual(upgraded.chats,[chat]);assert.equal(upgraded.settings.apiKey,'fixture-key');
+  assert.equal(catalog.pluginCatalog(workspace).plugins.find(item=>item.id===manifest.id).settings.apiProtocol,'auto');
   const before=Object.fromEntries(files.map(relative=>[relative,hash(fs.readFileSync(path.join(host,relative)))]));
   const origin='http://127.0.0.1:'+server.address().port;
 

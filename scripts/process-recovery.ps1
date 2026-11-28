@@ -40,7 +40,14 @@ public static class RecoveryProcess {
     if($Mode -eq 'Inspect') {
         $owners=@{}
         foreach($port in @($request.ports)) {
-            foreach($listener in @(Get-NetTCPConnection -LocalPort ([int]$port) -ErrorAction SilentlyContinue | Where-Object {[string]$_.State -in @('Listen','Bound') -and $_.LocalAddress -in @('127.0.0.1','0.0.0.0','::')})) {
+            $bindings = @(Get-NetTCPConnection -LocalPort ([int]$port) -ErrorAction SilentlyContinue | Where-Object {
+                if ($_.LocalAddress -notin @('127.0.0.1','0.0.0.0','::')) { return $false }
+                $state = [string]$_.State
+                if ($state -in @('Listen','Bound')) { return $true }
+                # Keep the owner when Windows omits the TCP state.
+                return $state -in @('','0') -and $_.RemotePort -eq 0 -and $_.OwningProcess -gt 0
+            })
+            foreach($listener in $bindings) {
                 $key=[string]$listener.OwningProcess
                 if(-not $owners.ContainsKey($key)){$owners[$key]=@()};$owners[$key]+=[int]$port
             }

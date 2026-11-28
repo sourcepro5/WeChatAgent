@@ -9,8 +9,8 @@ import fs from 'node:fs';
 import {createPersonaCategories} from './persona-categories.mjs';
 import {createUpdateChecker} from './update-check.mjs';
 import {builtinCatalog,applyBuiltinUpdate,extensionPresentation} from './extension-status.mjs';
-import {pluginCatalog,updatePlugin,archivePlugin,runtimeCatalog,scanPlugins} from '../packages/plugin-api/catalog.mjs';
-import {hostCompatibility,HOST_RUNTIME} from '../packages/plugin-api/contract.mjs';
+import {pluginCatalog,updatePlugin,archivePlugin,runtimeCatalog,scanPlugins,capabilityCandidates} from '../packages/plugin-api/catalog.mjs';
+import {hostCompatibility,HOST_RUNTIME,PLUGIN_HOT_RELOAD,VOICE_ADAPTER_CAPABILITIES,pluginMatchesRuntime} from '../packages/plugin-api/contract.mjs';
 import {packageFiles,inspectPackage} from '../packages/plugin-api/catalog.mjs';
 import {PluginInstaller} from '../packages/plugin-api/installer.mjs';
 import {packZip} from '../packages/plugin-api/zip.mjs';
@@ -24,6 +24,9 @@ import { fileURLToPath } from 'node:url';
 import { validateConfig, projectRoot } from './project-config.mjs';
 import { withoutLiveSettings } from '../public/console/layout-model.mjs';
 import { conversationId } from './hook-onebot.mjs';
+import { inputVoiceTool } from './input-sender.mjs';
+import { outputFeature } from './voice-synthesis.mjs';
+import { PLUGIN_RUNTIME_ROUTE } from './voice-send.mjs';
 import { runConsoleCommand, taskFailureMessage, windowsPowerShellEnvironment, windowsPowerShellExecutable } from './console-process.mjs';
 import { personaError,personaReferences } from '../public/console/persona-files.mjs';
 import {applyChatSettings} from '../public/console/conversation-settings.mjs';
@@ -94,7 +97,7 @@ export function validateConsoleConfig(config, root) {
 }
 
 import {allowedConversation,validateConversationSettings,conversationWorkMode} from '../packages/dsh-social-bridge-plugin/conversation-policy.mjs';
-export function createConsole({ root = projectRoot, port = 3210, runner, readerSetup = runReaderSetup, accountVerifier = verifyWeChatAccount, fetchImpl = fetch, nodeExecutable = process.execPath, filePicker, onQuit, processProbe, processStop, voiceCapabilities, wechatClientInspector = inspectWeChatClient } = {}) {
+export function createConsole({ root = projectRoot, port = 3210, runner, readerSetup = runReaderSetup, accountVerifier = verifyWeChatAccount, fetchImpl = fetch, nodeExecutable = process.execPath, filePicker, onQuit, processProbe, processStop, voiceCapabilities, wechatClientInspector = inspectWeChatClient, voiceTool = inputVoiceTool, voicePlugins } = {}) {
   const updates=createUpdateChecker({root,fetchImpl});
   const publicDir = path.join(projectRoot, 'public', 'console');
   const pluginInstaller=new PluginInstaller(root);
@@ -165,6 +168,75 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
     if (!io.reader_token) throw fault('读取连接尚未准备，请先启动服务。', 503);
     return remote(`http://127.0.0.1:${config.ports.weflow}${route}`, io.reader_token, 5000);
   }
+  // 前台录音发语音. Diagnosis and the audio check never send anything to WeChat; only the
+  // trial does, and only after the user confirmed it in the console.
+  const voiceCode = error => /^[A-Z][A-Z0-9_]{2,79}$/.test(error?.code ?? '') ? error.code : /^[A-Z][A-Z0-9_]{2,79}$/.test(error?.message ?? '') ? error.message : 'INPUT_WORKER_FAILED';
+  // Long enough (about four seconds) for the receipt's audio comparison to be clear.
+  const TRIAL_TEXT = '这是一条前台录音测试语音，用来确认微信是从虚拟音频线录音的。';
+  let lastTrial = '';
+  async function filehelperTarget() {
+    const sessions = await reader('/api/v1/sessions?limit=500');
+    const session = (sessions.sessions ?? []).find(item => item.username === 'filehelper');
+    if (!session) return { found: false };
+    const id = String(conversationId('filehelper', session.displayName, session.conversationId));
+    const key = 'wechat:private:' + id;
+    let synthesis = 0;
+    try { synthesis = voicePlugins ? voicePlugins(key) : capabilityCandidates(root, outputFeature, key).length; } catch {}
+    return { found: true, key, whitelisted: snapshot().config.wechat.whitelist.private.map(String).includes(id), synthesis };
+  }
+  async function inputVoiceDiagnosis() {
+    const { config } = snapshot();
+    const io = optionalJson(path.join(root, 'state', 'wechat-io-config.json'));
+    const [report, readerState, adapter, target] = await Promise.all([
+      voiceTool(root, 'voice-diagnose').catch(error => ({ toolError: voiceCode(error) })),
+      io.reader_token ? remote(`http://127.0.0.1:${config.ports.weflow}/api/v1/reader/status`, io.reader_token).catch(() => null) : null,
+      remote(`http://127.0.0.1:${config.ports.adapter}/status`).catch(() => null),
+      filehelperTarget().catch(() => null),
+    ]);
+    return { report, target,
+      reader: readerState?.accountDirectory ? { account: String(readerState.accountDirectory) } : null,
+      adapter: adapter ? { backend: String(adapter.backend ?? ''), voiceSend: adapter.foreground_voice_send === true, voiceTrial: adapter.foreground_voice_trial === true,
+        voiceRoute: ['system', 'verified', 'unverified', 'failed'].includes(adapter.foreground_voice_route) ? adapter.foreground_voice_route : '',
+        voiceError: /^[A-Z][A-Z0-9_]{2,79}$/.test(adapter.foreground_voice_error ?? '') ? adapter.foreground_voice_error : '', paused: adapter.paused === true } : null };
+  }
+  function voiceSendToken() {
+    const tokenFile = path.join(root, 'state', 'voice-send.token');
+    try { const token = fs.readFileSync(tokenFile, 'utf8').trim(); if (/^[a-f0-9]{64}$/.test(token)) return token; }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const token = crypto.randomBytes(32).toString('hex');
+    fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+    fs.writeFileSync(tokenFile, token, { mode: 0o600 });
+    return token;
+  }
+  async function voiceTestTarget(config, id) {
+    if (!/^[1-9][0-9]{0,15}$/.test(id) || !(config.input?.voiceTestTargets ?? []).includes(id)) throw fault('这个聊天不在前台录音的测试目标（input.voiceTestTargets）里。', 409);
+    const sessions = await reader('/api/v1/sessions?limit=500');
+    const session = (sessions.sessions ?? []).find(item => !item.username?.includes('@chatroom') && item.username !== 'filehelper' &&
+      String(conversationId(item.username, item.displayName, item.conversationId)) === id);
+    if (!session) return { found: false };
+    const key = 'wechat:private:' + id;
+    let synthesis = 0;
+    try { synthesis = voicePlugins ? voicePlugins(key) : capabilityCandidates(root, outputFeature, key).length; } catch {}
+    return { found: true, key, whitelisted: config.wechat.whitelist.private.map(String).includes(id), synthesis };
+  }
+  function voiceTrialConfig() {
+    const { config } = snapshot();
+    if (config.runtime.sender !== 'wechat-input' || config.input?.voiceSend !== true) throw fault('请先把发送后端设为前台模拟输入并开启前台录音，保存后重启服务。', 409);
+    return config;
+  }
+  async function voiceTrial(deliveryId, send) {
+    const config = voiceTrialConfig();
+    const response = await fetchImpl(`http://127.0.0.1:${config.ports.adapter}/api/voice/send${send ? '-text' : '/' + deliveryId}`, {
+      method: send ? 'POST' : 'GET', signal: AbortSignal.timeout(send ? 110000 : 8000),
+      headers: { Authorization: 'Bearer ' + voiceSendToken(), ...(send ? { 'Content-Type': 'application/json' } : {}) },
+      ...(send ? { body: JSON.stringify(send) } : {}),
+    }).catch(() => { throw fault('消息桥接服务没有响应，请确认服务已启动。', 503); });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok && !result.error) throw fault('消息桥接服务返回异常，请查看运行日志。', 503);
+    const pick = ({ deliveryId, status, error, reason, durationMs, messageId, serverMessageId, receiptSource, submitState, interruption, receiptNote, truncated }) =>
+      ({ deliveryId, status, error, reason, durationMs, messageId, serverMessageId, receiptSource, submitState, interruption, receiptNote, truncated });
+    return { deliveryId, ...pick(result), ...(result.error && !result.status ? { status: 'rejected' } : {}) };
+  }
   async function stickerManager(route,body) {
     const {config}=snapshot(),io=optionalJson(path.join(root,'state','wechat-io-config.json'));
     if(!io.reader_token)throw fault('请先连接微信并启动读取服务，再管理表情包。',503);
@@ -185,11 +257,48 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
     const token = fs.readFileSync(tokenFile, 'utf8').trim();
     const health = await remote(`http://127.0.0.1:${config.ports.dshPlugin}/health`, token);
     if (health.project !== 'WeChatAgent' || !sameProjectPath(health.projectRoot,root)) throw fault('DSH 插件连接到其他项目，请启用当前项目插件。', 503);
+    if(route==='/extensions'&&health.ok===false)throw fault('DSH 插件账号未就绪，请重开 DSH。',409);
     if(body===undefined)return remote(`http://127.0.0.1:${config.ports.dshPlugin}${route}`, token, 5000);
     const response=await fetchImpl(`http://127.0.0.1:${config.ports.dshPlugin}${route}`,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
     const result=await response.json();
     if(!response.ok){const messages={ACCOUNT_SWITCH_REQUIRES_DSH_RESTART:'微信账号已切换，请重开 DSH 后重试。',session_busy:'此聊天正在回复，请等待完成后再修复。',HISTORY_REPAIR_SESSION_CHANGED:'当前会话已变化，请刷新后重试。',HISTORY_REPAIR_CHAT_NOT_ALLOWED:'聊天范围已变化，请刷新后重试。',HISTORY_REPAIR_CONFIRM_REQUIRED:'请先确认修复这个聊天的上下文。',HISTORY_REPAIR_UNAVAILABLE:'此会话不使用原生人格前缀，无需执行此项修复。',HISTORY_ACCOUNT_CHANGED:'微信账号已切换，请重开 DSH 后重试。',HISTORY_NATIVE_PREFIX_UNAVAILABLE:'DSH 提示词服务尚未就绪，请完整退出并重新打开 DSH。',SESSION_GROUP_SERVICE_UNAVAILABLE:'DSH 工作区服务尚未就绪，请从托盘完整退出并重开 DSH。',SESSION_GROUP_INVALID_NAME:'分组名称需要 1–60 个字符。',SESSION_GROUP_INVALID_PATH:'请选择一个已存在、可访问的完整目录。',SESSION_GROUP_CHANGED:'工作区列表已变化，请刷新会话页面后重试。',SESSION_GROUP_NOT_FOUND:'工作区已被移除，请刷新后重新选择。',SESSION_GROUP_DUPLICATE_NAME:'DSH 中已有同名工作区，请换一个名称。',SESSION_GROUP_NOT_EMPTY:'此工作区仍有未归档的 DSH 会话，请先移走它们。',SESSION_GROUP_SESSION_BUSY:'此聊天正在回复或维护，请稍后再移动。',SESSION_GROUP_SESSION_CHANGED:'当前会话已变化，请刷新后重新移动。',SESSION_GROUP_ACCOUNT_CHANGED:'微信账号已切换，请重开 DSH 后重试。',SESSION_GROUP_CHAT_NOT_ALLOWED:'请选择聊天范围中已保存的聊天。',SESSION_GROUP_CONFIRM_REQUIRED:'请确认跨目录移动时保留历史的方式。',SESSION_GROUP_SOURCE_UNAVAILABLE:'原会话的工作目录无法访问，请恢复该目录后再移动。'};throw fault(messages[result.error]??(route==='/repair-context'?(messages[result.detail]??'上下文修复未完成，原会话已保留。请检查 DSH 运行日志。'):route.startsWith('/plugin-actions/')?'插件操作暂未完成，请检查插件授权并确认 DSH 已加载新版宿主。':'工作区操作未完成，原会话仍保留。请检查 DSH 运行日志后重试。'),[400,404,409].includes(response.status)?response.status:503);}
     return result;
+  }
+  async function voiceRuntime(method){
+    if(method==='GET'&&!fs.existsSync(path.join(root,'state','voice-send.token')))return null;
+    const {config}=snapshot();
+    const response=await fetchImpl(`http://127.0.0.1:${config.ports.adapter}${PLUGIN_RUNTIME_ROUTE}`,{
+      method,headers:{Authorization:'Bearer '+voiceSendToken()},signal:AbortSignal.timeout(method==='GET'?2200:12000),
+    });
+    if(response.status===404||response.status===405)return {};
+    if(!response.ok)throw fault('语音适配器当前不可用。',503);
+    return response.json();
+  }
+  async function pluginActivation(id,revision,enabled,items){
+    const targets=[];
+    if(items.some(item=>pluginMatchesRuntime(item)))targets.push({label:'DSH 插件宿主',load:()=>plugin('/extensions')});
+    if(items.some(item=>pluginMatchesRuntime(item,VOICE_ADAPTER_CAPABILITIES)))targets.push({label:'语音适配器',load:()=>voiceRuntime('POST')});
+    const hosts=await Promise.all(targets.map(async({label,load})=>{
+      const status=(state,reason)=>({host:label,state,reason});
+      try{
+        const report=await load();
+        if(report.hotReload!==PLUGIN_HOT_RELOAD)return status('restart-required','需要重启以加载支持热启停的新版宿主。');
+        if(report.revision!==revision)return status('pending',report.busy?'正在处理会话，空闲后生效。':'正在同步插件配置。');
+        const row=report.extensions?.find(item=>item.id===id);
+        if(enabled?row?.active:!row?.loaded)return status('applied','');
+        if(row?.dependency)return status('waiting-dependency',row.reason);
+        return status('unavailable',row?.reason??'插件暂未加载。');
+      }catch(error){
+        return error.status===409
+          ? status('restart-required','账号状态已变化，请重启该宿主。')
+          : status('pending','暂未连通，等待对应服务就绪。');
+      }
+    }));
+    const pending=hosts.filter(host=>host.state!=='applied');
+    return {
+      state:pending.some(host=>host.state==='restart-required')?'restart-required':pending[0]?.state??'applied',
+      hosts,message:pending.length?'插件设置已保存。'+pending.map(host=>host.host+'：'+host.reason).join(' '):'',
+    };
   }
   function buffered() {
     const buffer = optionalJson(path.join(root, 'state', 'social-messages.json'), { chats: {} });
@@ -221,8 +330,7 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
       const readerReady = !!readerState && !!value(1) && !readerState.lastError;
       const bridgeReady = !!value(4) && adapter?.ob_connected === true;
       const inputSender = config.runtime.sender === 'wechat-input';
-      const helperSender = config.runtime.sender === 'wechat-helper';
-      const hookReady = inputSender || helperSender
+      const hookReady = inputSender
         ? adapter?.backend === config.runtime.sender && adapter?.sender_connected === true && adapter?.sender_account_verified === true
         : adapter?.hook_connected === true && adapter?.hook_account_verified === true && adapter?.version === config.hook.expectedVersion;
       const ready = readerReady && bridgeReady && hookReady && dshReady && adapter?.reader_connected === true;
@@ -411,6 +519,7 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
         assets['/assistant-feedback.js']=['assistant-feedback.js','text/javascript; charset=utf-8'];
         assets['/memory-view.js']=['memory-view.js','text/javascript; charset=utf-8'];assets['/memory-view.css']=['memory-view.css','text/css; charset=utf-8'];
         assets['/conversation-settings.mjs']=['conversation-settings.mjs','text/javascript; charset=utf-8'];
+        assets['/input-voice.mjs']=['input-voice.mjs','text/javascript; charset=utf-8'];
         assets['/dsh-catalog.mjs']=['dsh-catalog.mjs','text/javascript; charset=utf-8'];
         assets['/persona-delete.js']=['persona-delete.js','text/javascript; charset=utf-8'];
         assets['/persona-categories.js']=['persona-categories.js','text/javascript; charset=utf-8'];assets['/persona-categories.css']=['persona-categories.css','text/css; charset=utf-8'];
@@ -451,7 +560,12 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
       if(req.method==='GET'&&(route==='/api/extensions'||route==='/api/plugins')){
         const saved=snapshot();let connected=false,runtime=[],pluginApiReady=false,live=null;
         try{live=await plugin('/health');connected=!!live.ok;pluginApiReady=live.pluginRuntime===HOST_RUNTIME;if(pluginApiReady)runtime=(await plugin('/extensions')).extensions??[];}catch{}
-        const catalog=runtimeCatalog(pluginCatalog(root,runtime),live);
+        let catalog=pluginCatalog(root,runtime);
+        if(catalog.plugins.some(item=>item.enabled&&pluginMatchesRuntime(item,VOICE_ADAPTER_CAPABILITIES))){
+          const voice=await voiceRuntime('GET').catch(()=>null);
+          if(voice?.revision===catalog.revision&&Array.isArray(voice.extensions))catalog=pluginCatalog(root,[...voice.extensions,...runtime]);
+        }
+        catalog=runtimeCatalog(catalog,live);
         for(const item of catalog.plugins){Object.assign(item,pluginConfigUi(root,item),pluginPages.describe(item));if(item.requestedPermissions?.includes('audio_read'))item.serviceStatus=voiceStatus.card(item.id);}
         if(route==='/api/plugins')return reply(200,catalog);
         return reply(200,{...builtinCatalog(saved.config,saved.revision,connected),plugins:catalog.plugins,pluginRevision:catalog.revision,pluginError:catalog.error??null,canInstallZip:true,pluginApiReady});
@@ -462,6 +576,12 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
         return reply(200, { installed: !!distribution.installed, version: distribution.version ?? '0.4.1', configured: !!readerSettings.dbPath && !!readerSettings.myWxid && !!readerSettings.decryptKey && readerVerified(), pluginPath: path.join(root, 'packages', 'dsh-social-bridge-plugin') });
       }
       if (req.method === 'GET' && route === '/api/status') return reply(200, await getStatus());
+      if (req.method === 'GET' && route === '/api/input-voice') return reply(200, await inputVoiceDiagnosis());
+      if (req.method === 'GET' && route === '/api/input-voice/trial') {
+        const id = url.searchParams.get('id') ?? '';
+        if (!/^trial-[a-f0-9]{32}$/.test(id)) throw fault('试发编号无效。', 400);
+        return reply(200, await voiceTrial(id));
+      }
       if(req.method==='GET' && route==='/api/process-recovery'){
         assertIdle();const config=snapshot();
         if(url.searchParams.get('purpose')==='hook-repair')return reply(200,{...await processRecovery.scan(config.config,config.revision,{includeMatchingWeChat:true,matchingWeChatOnly:true}),purpose:'hook-repair'});
@@ -532,8 +652,38 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
       if(route==='/api/updates/check')return reply(200,await updates.check({force:true}));
       if (route === '/api/jobs') return reply(202, startJob(body));
       assertIdle();
+      if (route === '/api/input-voice/check') {
+        // Plays a tone into the virtual cable and listens on its other end. No WeChat, no message.
+        try { return reply(200, { ok: true, ...(await voiceTool(root, 'voice-check')) }); }
+        catch (error) { return reply(200, { ok: false, code: voiceCode(error) }); }
+      }
+      if (route === '/api/input-voice/trial') {
+        if (body.confirm !== true) throw fault('试发会向文件传输助手发送一条真实语音，需要先确认。', 400);
+        const trialConfig = voiceTrialConfig();
+        // Optional: a private chat listed in input.voiceTestTargets instead of the file transfer helper.
+        const target = body.target === undefined ? await filehelperTarget() : await voiceTestTarget(trialConfig, String(body.target));
+        if (!target.found) throw fault('读取程序里没有找到文件传输助手，请先在微信里打开一次文件传输助手。', 409);
+        if (!target.whitelisted) throw fault('请先把文件传输助手加入允许的私聊。', 409);
+        if (target.synthesis !== 1) throw fault('请先为文件传输助手授权一个可用的语音合成插件。', 409);
+        // A trial whose receipt is still being looked for may yet arrive: never record a second clip on top of it.
+        if (lastTrial && (await voiceTrial(lastTrial).catch(() => ({ status: 'pending' }))).status === 'pending') {
+          throw fault('上一次试发还在核对回执，请等结果出来后再试。', 409);
+        }
+        const deliveryId = 'trial-' + crypto.randomBytes(16).toString('hex');
+        lastTrial = deliveryId;
+        return reply(200, await voiceTrial(deliveryId, { conversationKey: target.key, deliveryId, text: TRIAL_TEXT }));
+      }
       if(route==='/api/plugins/inspect'){const result=pluginInstaller.inspect(body);let live=null;try{live=await plugin('/health');}catch{}const staged=pluginInstaller.tickets.get(result.ticket)?.folder;return reply(200,{...result,hasPages:!!staged&&fs.existsSync(path.join(staged,'ui.json')),compatibility:hostCompatibility(result.plugin,live)});}
-      if(route==='/api/plugins/install'){const result=pluginInstaller.install(body);pluginPages.revoke(result.id);settingsActions.cancel(result.id);return reply(200,result);}
+      if(route==='/api/plugins/install'){
+        const before=body.replace?scanPlugins(root):[];
+        const result=pluginInstaller.install(body);
+        pluginPages.revoke(result.id);settingsActions.cancel(result.id);
+        if(result.updated){
+          const versions=[before.find(item=>item.id===result.id),scanPlugins(root).find(item=>item.id===result.id)].filter(Boolean);
+          result.activation=await pluginActivation(result.id,result.revision,false,versions);
+        }
+        return reply(200,result);
+      }
       if(route==='/api/plugins/cancel')return reply(200,pluginInstaller.cancel(body.ticket));
       if(settingsAction){
         const controller=new AbortController(),closed=()=>{if(!res.writableEnded)controller.abort();};res.once('close',closed);
@@ -543,9 +693,15 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
       }
       const pluginRoute=/^\/api\/plugins\/([a-z][a-z0-9-]{0,39})(\/uninstall)?$/.exec(route);
       if(pluginRoute){
-        if(body.packageRevision!==undefined){const item=scanPlugins(root).find(item=>item.id===pluginRoute[1]);if(item?.revision!==body.packageRevision)throw fault('插件包已变化，请重新打开配置页。',409);}
-        if(!pluginRoute[2]&&body.enabled===true){let live=null;try{live=await plugin('/health');}catch{}const item=scanPlugins(root).find(item=>item.id===pluginRoute[1]&&!item.invalid);if(item&&live){const compatibility=hostCompatibility(item,live);if(!compatibility.compatible)throw fault(compatibility.reason,409);}}
-        const result=pluginRoute[2]?archivePlugin(root,pluginRoute[1],body.revision):updatePlugin(root,pluginRoute[1],body);if(pluginRoute[2]){pluginPages.revoke(pluginRoute[1]);settingsActions.cancel(pluginRoute[1]);}return reply(200,{ok:true,revision:result.revision});
+        const [,id,uninstall]=pluginRoute;
+        const item=scanPlugins(root).find(item=>item.id===id);
+        if(body.packageRevision!==undefined&&item?.revision!==body.packageRevision)throw fault('插件包已变化，请重新打开配置页。',409);
+        if(!uninstall&&body.enabled===true){let live=null;try{live=await plugin('/health');}catch{}if(item&&!item.invalid&&live){const compatibility=hostCompatibility(item,live);if(!compatibility.compatible)throw fault(compatibility.reason,409);}}
+        const result=uninstall?archivePlugin(root,id,body.revision):updatePlugin(root,id,body);
+        if(uninstall)pluginPages.revoke(id);
+        settingsActions.cancel(id);
+        const activation=await pluginActivation(id,result.revision,!uninstall&&body.enabled===true,item?[item]:[]);
+        return reply(200,{ok:true,revision:result.revision,activation});
       }
       const pluginAction=/^\/api\/plugins\/([a-z][a-z0-9-]{0,39})\/actions\/([a-z][a-z0-9-]{0,19})$/.exec(route);
       if(pluginAction){if(!allowedConversation(snapshot().config.wechat,body.key))throw fault('请选择已允许的聊天。',403);return reply(200,await plugin('/plugin-actions/'+pluginAction[1]+'/'+pluginAction[2],{conversationKey:body.key,args:body.args??{}}));}

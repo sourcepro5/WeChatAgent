@@ -26,13 +26,21 @@ test('each segment gets a unique ID while the old first, second and sticker IDs 
 
 function fixture(t,{limit=0,count=5,failAt=0,uncertainAt=0,quota=100,hold=false,holdPartAt=0}={}){
  const root=temp(t),file=path.join(root,'messages.json'),adapter=new WechatOneBotAdapter(),sent=[],attempts=[],engines=[],inputs=[];let current=limit,calls=0,failed=false,release,releasePart,partHeld=false;
- adapter.server.action=async(_action,params)=>{const text=params.message[0].data.text,id=params.wechatagent_delivery_id;attempts.push({text,id});const index=paragraphs(count).indexOf(text)+1;if(holdPartAt>0&&index===holdPartAt&&!partHeld){partHeld=true;await new Promise(resolve=>releasePart=resolve);}if(failAt>0&&index===failAt&&!failed){failed=true;throw Object.assign(Error('fixture offline'),{code:'FIXTURE_OFFLINE'});}if(uncertainAt>0&&index===uncertainAt)throw Object.assign(Error('uncertain fixture'),{code:'TEXT_DELIVERY_UNCONFIRMED',data:{attempted:true}});sent.push({text,id});return {status:'ok',retcode:0,data:{receipt:'wechat-server-id'}};};
- const make=(buffer=new MessageBuffer(file))=>{const engine=new SocialEngine({buffer,maxTextPartsFor:()=>current,workModeFor:()=> 'assistant',assistantAccess:(_key,row)=>verifiedAssistantSender(row)===sender,assistantBatchMs:1,batchMs:1,privateMinIntervalMs:0,maxPerMinute:quota,maxPerTenMinutes:1000,stickerPolicyFor:()=>({enabled:false}),decide:async(_key,prompt,meta)=>{calls++;inputs.push(meta.replyMaxMessages);if(hold&&calls===1)await new Promise(resolve=>release=resolve);return output(count);},send:(row,text,opts)=>adapter.sendText({kind:row.kind,target:row.conversation_id,text,deliveryId:opts.deliveryId})});engines.push(engine);return engine;};
+ adapter.server.action=async(_action,params)=>{const text=params.message[0].data.text,id=params.wechatagent_delivery_id;attempts.push({text,id,batch:params.wechatagent_batch_id,more:params.wechatagent_batch_more});const index=paragraphs(count).indexOf(text)+1;if(holdPartAt>0&&index===holdPartAt&&!partHeld){partHeld=true;await new Promise(resolve=>releasePart=resolve);}if(failAt>0&&index===failAt&&!failed){failed=true;throw Object.assign(Error('fixture offline'),{code:'FIXTURE_OFFLINE'});}if(uncertainAt>0&&index===uncertainAt)throw Object.assign(Error('uncertain fixture'),{code:'TEXT_DELIVERY_UNCONFIRMED',data:{attempted:true}});sent.push({text,id});return {status:'ok',retcode:0,data:{receipt:'wechat-server-id'}};};
+ const make=(buffer=new MessageBuffer(file))=>{const engine=new SocialEngine({buffer,maxTextPartsFor:()=>current,workModeFor:()=> 'assistant',assistantAccess:(_key,row)=>verifiedAssistantSender(row)===sender,assistantBatchMs:1,batchMs:1,privateMinIntervalMs:0,maxPerMinute:quota,maxPerTenMinutes:1000,stickerPolicyFor:()=>({enabled:false}),decide:async(_key,prompt,meta)=>{calls++;inputs.push(meta.replyMaxMessages);if(hold&&calls===1)await new Promise(resolve=>release=resolve);return output(count);},send:(row,text,opts)=>adapter.sendText({kind:row.kind,target:row.conversation_id,text,deliveryId:opts.deliveryId,batch:opts.batch})});engines.push(engine);return engine;};
  const engine=make();t.after(()=>{for(const item of engines)item.stop();release?.();releasePart?.();});return {root,file,engine,make,sent,attempts,inputs,setLimit:value=>current=value,release:()=>release?.(),releasePart:()=>releasePart?.(),get partHeld(){return partHeld;},get calls(){return calls;},get failed(){return failed;}};
 }
 
 test('unlimited ordinary replies deliver thirty-one real adapter frames in one model turn',async t=>{
  const f=fixture(t,{count:31});f.engine.receive(message);await until(()=>f.engine.buffer.unread(key).length===0);assert.equal(f.calls,1);assert.equal(f.sent.length,31);assert.equal(new Set(f.sent.map(item=>item.id)).size,31);assert.deepEqual(f.sent.map(item=>item.text),paragraphs(31));
+});
+
+test('consecutive text parts carry one batch mark and announce the next part only while it can follow at once',async t=>{
+ const f=fixture(t);f.engine.receive(message);await until(()=>f.engine.buffer.unread(key).length===0);assert.equal(new Set(f.attempts.map(item=>item.batch)).size,1);assert.match(f.attempts[0].batch,/^[a-f0-9]{64}$/);assert.deepEqual(f.attempts.map(item=>item.more),[true,true,true,true,false]);assert.equal(new Set(f.attempts.map(item=>item.id)).size,5);assert(!f.attempts.some(item=>item.id===item.batch));
+ const parked=fixture(t,{quota:2});parked.engine.receive(message);await until(()=>parked.sent.length===2&&parked.engine.timers.has(key));assert.deepEqual(parked.attempts.map(item=>item.more),[true,false]);
+ const single=fixture(t,{count:1});single.engine.receive(message);await until(()=>single.engine.buffer.unread(key).length===0);assert.deepEqual(single.attempts.map(item=>[item.batch,item.more]),[[undefined,undefined]]);
+ const resumed=fixture(t,{failAt:3});resumed.engine.receive(message);await until(()=>resumed.failed&&!resumed.engine.running.has(key));resumed.engine.stop();const restored=resumed.make(new MessageBuffer(resumed.file));restored.replay(key);await until(()=>restored.buffer.unread(key).length===0);
+ assert.deepEqual(resumed.attempts.map(item=>[item.text,item.more]),[['第 1 段',true],['第 2 段',true],['第 3 段',true],['第 3 段',true],['第 4 段',true],['第 5 段',false]]);assert.equal(new Set(resumed.attempts.map(item=>item.batch)).size,1);
 });
 
 test('a third-part failure survives reload with verified sender identity and resumes only unsent parts',async t=>{
@@ -49,6 +57,19 @@ test('a stop command interrupts a quota-parked reply without another model call 
 
 test('stopping during a native submission retains its confirmed receipt and cancels only the remaining segments',async t=>{
  const f=fixture(t,{holdPartAt:1});f.engine.receive(message);await until(()=>f.partHeld);f.engine.receive({...message,message_id:'stop-in-flight',text:'停止分段'});f.releasePart();await until(()=>f.engine.buffer.pendingReplies.size===0);assert.equal(f.calls,1);assert.equal(f.sent.filter(item=>/^第 \d+ 段$/.test(item.text)).length,1);assert.equal(f.engine.buffer.recent(key).filter(row=>row.outgoing&&row.delivery_status==='confirmed').length,1);
+});
+
+test('a voice question that does not answer in time is logged and the turn goes on without voice', async t => {
+ const root=temp(t),logs=[],prompts=[];let replied=false;
+ const engine=new SocialEngine({buffer:new MessageBuffer(path.join(root,'messages.json')),batchMs:1,privateMinIntervalMs:0,stickerPolicyFor:()=>({enabled:false}),
+  voiceReplyFor:()=>new Promise(()=>{}),sendVoice:async()=>assert.fail('voice was not offered'),log:line=>logs.push(line),
+  decide:async(_key,prompt,meta)=>{prompts.push({prompt,voice:meta.voiceReply===true});return 'RESPOND: 好的';},send:async()=>{replied=true;return {delivered:'database-confirmed'};}});
+ t.after(()=>engine.stop());
+ engine.receive({...message,message_id:'voice-timeout',work_mode:'social'});
+ await until(()=>replied);
+ assert(logs.some(line=>line.includes('voice_capability=unavailable reason=timeout')),logs.join('\n'));
+ assert.deepEqual(prompts.map(item=>item.voice),[false]);
+ assert(!prompts[0].prompt.includes('RESPOND_VOICE'));
 });
 
 test('limits are frozen for an admitted reply and new values apply to the next model turn',async t=>{

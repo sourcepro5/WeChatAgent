@@ -1,6 +1,8 @@
 export const PAT_TYPE = 62 * 2 ** 32 + 49;
 export const FORWARD_TYPE = 19 * 2 ** 32 + 49;
 export const QUOTE_TYPE = 57 * 2 ** 32 + 49;
+export const isQuoteSourceId = value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+export const isQuoteChoiceLabel = value=>typeof value==='string'&&/^Q[1-4]$/.test(value);
 
 export function normalizeQuoteReply(value) {
   const bounded=(text,limit)=>typeof text==='string' && text.length<=limit*2 && [...text].length<=limit;

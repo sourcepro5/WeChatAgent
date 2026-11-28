@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import math
 import pathlib
 import re
 import threading
@@ -10,6 +11,104 @@ import xml.etree.ElementTree as ET
 
 ID = re.compile(r'^[a-f0-9]{64}$')
 MAX_SILK_BYTES = 2 * 1024 * 1024
+# Level contour of a clip: one value per 50 ms of 16 kHz mono PCM.
+ENVELOPE_FRAME = 800
+ENVELOPE_MAX = 90
+# A recorded clip starts when the record key goes down, a little before playback, and may
+# lose its first moments; it is compared at these offsets (in frames: -0.5 s .. +1.2 s).
+ENVELOPE_LAGS = range(-10, 25)
+# Shortest stretch that is compared at all (1 s) and shortest clip that can be confirmed (1.5 s).
+ENVELOPE_MIN_OVERLAP = 20
+ENVELOPE_MIN_FRAMES = 30
+# A recording may run this much longer than the clip (4 s) and still be that clip.
+ENVELOPE_MAX_EXTRA = 80
+RECORDED_MATCH_SCORE = 0.75
+RECORDED_OTHER_SCORE = 0.5
+# Everything this far below a clip's loudest frame counts as equally quiet. A speech codec
+# and a microphone chain change near-silence a lot and loud speech very little.
+ENVELOPE_RANGE = 30
+
+
+def required_score(frames):
+    """The shorter the compared stretch, the closer it must follow: chance agreement is likelier."""
+    return max(RECORDED_MATCH_SCORE, min(0.92, 3.6 / math.sqrt(max(frames, 1) / 2)))
+
+
+def decode_envelope(text):
+    """A level contour as sent in a query: base64url, with or without "=" padding. b'' when malformed."""
+    import binascii
+    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_-]*={0,2}", text) or len(text) > 2000:
+        return b""
+    text = text.rstrip("=")
+    if len(text) % 4 == 1:
+        return b""
+    try:
+        return base64.b64decode(text + "=" * (-len(text) % 4), altchars=b"-_", validate=True)
+    except (ValueError, binascii.Error):
+        return b""
+
+
+def loudness_envelope(pcm):
+    """One byte per 50 ms of 16-bit little-endian mono PCM: the frame level in dB, 0..90."""
+    samples = memoryview(bytes(pcm[:len(pcm) - len(pcm) % 2])).cast('h')
+    levels = bytearray()
+    for start in range(0, len(samples) - ENVELOPE_FRAME + 1, ENVELOPE_FRAME):
+        total = 0
+        for value in samples[start:start + ENVELOPE_FRAME]:
+            total += value * value
+        levels.append(min(ENVELOPE_MAX, int(20 * math.log10(math.sqrt(total / ENVELOPE_FRAME) + 1) + 0.5)))
+    return bytes(levels)
+
+
+# Sample offsets tried for a recording, a quarter of a frame apart.
+ENVELOPE_PHASES = (0, 200, 400, 600)
+
+
+def recorded_similarity(reference, pcm):
+    """envelope_similarity of a recording's PCM, at the sub-frame offset where it follows best.
+
+    Returns (score, coverage, frames, total_frames)."""
+    best = (0.0, 0.0, 0)
+    for phase in ENVELOPE_PHASES:
+        result = envelope_similarity(reference, loudness_envelope(pcm[phase * 2:]))
+        if result[0] > best[0]:
+            best = result
+    return (*best, len(pcm) // 2 // ENVELOPE_FRAME)
+
+
+def _correlation(first, second):
+    count = len(first)
+    mean_a, mean_b = sum(first) / count, sum(second) / count
+    spread_a = sum((value - mean_a) ** 2 for value in first)
+    spread_b = sum((value - mean_b) ** 2 for value in second)
+    # A flat contour (silence, a steady tone) identifies nothing.
+    if spread_a < 4 * count or spread_b < 4 * count:
+        return 0.0
+    return sum((a - mean_a) * (b - mean_b) for a, b in zip(first, second)) / math.sqrt(spread_a * spread_b)
+
+
+def envelope_similarity(reference, candidate):
+    """How well a recorded clip follows the clip that was played.
+
+    Returns (score, coverage, frames): the best correlation of the two level contours over
+    the allowed offsets, the share of the reference that the recording contains, and how
+    many frames were compared. A recording cut short still scores high on the part it has;
+    coverage tells it apart."""
+    best = (0.0, 0.0, 0)
+    if not reference or not candidate:
+        return best
+    reference = bytes(max(value, max(reference) - ENVELOPE_RANGE) for value in reference)
+    candidate = bytes(max(value, max(candidate) - ENVELOPE_RANGE, 0) for value in candidate)
+    for lag in ENVELOPE_LAGS:
+        played = reference[max(0, -lag):]
+        heard = candidate[max(0, lag):]
+        count = min(len(played), len(heard))
+        if count < ENVELOPE_MIN_OVERLAP:
+            continue
+        score = _correlation(played[:count], heard[:count])
+        if score > best[0]:
+            best = (score, count / len(reference), count)
+    return best
 
 
 def silk_frame_digest(data):

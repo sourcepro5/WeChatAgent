@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import {verifiedAssistantSender} from '../../../../packages/dsh-social-bridge-plugin/assistant-policy.mjs';
-import { normalizeForwardedRecord, normalizeQuoteReply } from '../core/wechat-events.js';
+import { isQuoteSourceId, normalizeForwardedRecord, normalizeQuoteReply } from '../core/wechat-events.js';
 
 export function normalizeOneBotEvent(platform, adapter, event) {
   if (!event || event.post_type !== 'message' && event.post_type !== undefined) return null;
@@ -33,6 +33,7 @@ export function normalizeOneBotEvent(platform, adapter, event) {
     self_id: String(event.self_id ?? ''), message_id: String(event.message_id ?? `local-${fingerprint}`),
     message_type: messageType ?? 'unknown', text: text || (images.length ? '[图片]' : ''), images, files, timestamp, segments, raw: event,
     ...(voice?{voice:{id:voice.data.voice_id,durationSeconds:voice.data.duration}}:{}),
+    ...(platform==='wechat'&&kind==='group'&&messageType==='text'&&!quoteReply&&event.wechatagent?.quoteSource===true&&isQuoteSourceId(event.message_id)?{quoteSource:true}:{}),
     ...(platform==='wechat' && event.wechatagent?.interaction==='pat'?{interaction:'pat'}:{}),
     ...(platform==='wechat' && normalizeForwardedRecord(event.wechatagent?.forwardedRecord)?{forwardedRecord:normalizeForwardedRecord(event.wechatagent.forwardedRecord)}:{}),
     ...(quoteReply?{quoteReply}:{}),

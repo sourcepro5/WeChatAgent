@@ -4,33 +4,9 @@ $root = Split-Path -Parent $PSScriptRoot
 & node (Join-Path $PSScriptRoot 'project-config.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'Project configuration invalid.' }
 $config = Get-Content -LiteralPath (Join-Path $root 'config\wechatagent.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($config.runtime.sender -notin @('wechat-hook','wechat-input','wechat-helper')) { throw 'Unsupported WeChat sender.' }
+if ($config.runtime.sender -notin @('wechat-hook','wechat-input')) { throw 'Unsupported WeChat sender.' }
 if ($VoiceCandidate -and ($config.runtime.sender -ne 'wechat-hook' -or $config.hook.expectedVersion -ne '4.2.0.12')) {
     throw 'The voice candidate requires the 4.2.0.12 WeChatAgent Hook.'
-}
-if ($config.runtime.sender -eq 'wechat-helper') {
-    if ($PrepareOnly -or $UpdateHook) { throw 'Helper mode opens the client as installed and never installs the WeChatAgent Hook.' }
-    $exe = if ([IO.Path]::IsPathRooted($config.hook.wechatExecutable)) { [IO.Path]::GetFullPath($config.hook.wechatExecutable) } else { [IO.Path]::GetFullPath((Join-Path $root $config.hook.wechatExecutable)) }
-    if (-not (Test-Path -LiteralPath $exe)) { throw 'HELPER_CLIENT_MISSING: Select the WeChat 4.2.0.12 client used by Helper.' }
-    if ((Get-Item -LiteralPath $exe).VersionInfo.FileVersion -ne '4.2.0.12') { throw 'HELPER_CLIENT_VERSION_MISMATCH: Helper sending requires WeChat 4.2.0.12.' }
-    $signature = Get-AuthenticodeSignature -LiteralPath $exe
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Tencent') { throw 'HELPER_CLIENT_SIGNATURE_INVALID: WeChat executable signature check failed.' }
-    $directory = Split-Path -Parent $exe
-    if (Test-Path -LiteralPath (Join-Path $directory 'version.dll')) { throw 'HELPER_CLIENT_HAS_PROXY_DLL: Remove the WeChatAgent Hook proxy DLL or select a clean client for Helper.' }
-    $running = @(Get-CimInstance Win32_Process -Filter "Name='Weixin.exe'" | Where-Object { $_.CommandLine -notmatch '--type=|--crashpad-handler' })
-    $other = @($running | Where-Object { -not $_.ExecutablePath -or $_.ExecutablePath -ne $exe })
-    if ($other.Count) { throw 'HELPER_OTHER_WECHAT_RUNNING: Exit the other WeChat from its tray icon first.' }
-    foreach ($client in $running) {
-        # Helper and the WeChatAgent Hook must not patch the same process.
-        $hooked = @((Get-Process -Id $client.ProcessId -ErrorAction SilentlyContinue).Modules | Where-Object { $_.ModuleName -like 'wechatagent-*.dll' })
-        if ($hooked.Count) { throw 'HELPER_CLIENT_HAS_HOOK: This WeChat was opened in Hook mode. Exit it from the tray icon, then open it again here.' }
-    }
-    if ($running.Count) { Write-Output 'Selected WeChat is running without the WeChatAgent Hook. Start Helper and connect this account.'; exit 0 }
-    try { & (Join-Path $PSScriptRoot 'pin-hook-client.ps1') }
-    catch { if ($_.Exception.Message -notlike 'CLIENT_PIN_SCOPE_REQUIRED*') { throw } }
-    Start-Process -FilePath $exe -WorkingDirectory $directory -WindowStyle Normal
-    Write-Output 'WeChat opened without the WeChatAgent Hook. Log in, start Helper with the wechatagent_voice plugin, then start WeChatAgent.'
-    exit 0
 }
 if ($config.runtime.sender -eq 'wechat-input') {
     if ($PrepareOnly -or $UpdateHook) { throw 'Foreground input mode opens a clean client and never installs a native sender.' }

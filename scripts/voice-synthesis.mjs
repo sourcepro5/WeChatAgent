@@ -1,10 +1,11 @@
-import {featurePlugins} from '../packages/plugin-api/catalog.mjs';
+import {capabilityCandidates} from '../packages/plugin-api/catalog.mjs';
+import {PLUGIN_HOT_RELOAD,VOICE_ADAPTER_CAPABILITIES,capabilityDefinition} from '../packages/plugin-api/contract.mjs';
 import {PluginRuntime} from '../packages/plugin-api/index.mjs';
 import {createAudioReader} from '../packages/plugin-api/audio.mjs';
 import {voicePcm} from './decode-wechat-voice.mjs';
 
-export const outputFeature = 'voice-output-v1';
-export const dialogueFeature = 'voice-dialogue-v1';
+export const outputFeature = 'voice.synthesize@1';
+export const dialogueFeature = 'voice.converse@1';
 const maximumBytes = 2 * 1024 * 1024;
 const chunkBytes = 256 * 1024;
 export const maxReplyChars = 600;
@@ -17,7 +18,7 @@ export class VoiceSynthesis {
   }
 
   candidates(key, feature) {
-    return featurePlugins(this.root, feature, key);
+    return capabilityCandidates(this.root, feature, key);
   }
 
   selected(key, feature = outputFeature) {
@@ -27,25 +28,37 @@ export class VoiceSynthesis {
     return candidates[0];
   }
 
-  // voice-output-v1: {text} -> WAV. voice-dialogue-v1: one Realtime turn for a
-  // voice reference or a text message; the plugin returns the chosen form and
-  // text, with WAV only for a voice reply.
-  async generate({account, key, text, voiceId, selected, feature = outputFeature, voiceAllowed = true, textAllowed = true}) {
+  async runtimeFor(account) {
     let runtime = this.runtime;
     if (!runtime || this.account !== account) {
       const previous = runtime;
       runtime = new PluginRuntime({
-        root: this.root, accountScope: account, readAudio: this.readAudio, onlyFeatures: [outputFeature, dialogueFeature],
+        root: this.root, accountScope: account, readAudio: this.readAudio, onlyFeatures: VOICE_ADAPTER_CAPABILITIES,
+        hotReload: true,
       });
       this.runtime = runtime;
       this.account = account;
       await previous?.dispose();
     }
-    const allowed = () => {
-      const candidates = featurePlugins(this.root, feature, key);
+    return runtime;
+  }
+
+  runtimeStatus() {
+    return this.runtime?.reloadStatus() ?? {hotReload:PLUGIN_HOT_RELOAD,revision:null,extensions:[],busy:false};
+  }
+
+  // Synthesis: {text} -> WAV. Dialogue: one Realtime turn for a
+  // voice reference or a text message; the plugin returns the chosen form and
+  // text, with WAV only for a voice reply.
+  async generate({account, key, text, voiceId, selected, feature = outputFeature, voiceAllowed = true, textAllowed = true}) {
+    feature = capabilityDefinition(feature)?.name ?? feature;
+    const runtime = await this.runtimeFor(account);
+    const sameAuthorization = () => {
+      const candidates = this.candidates(key, feature);
       return this.runtime === runtime && candidates.length === 1 && candidates[0].id === selected.id &&
-        candidates[0].generation === selected.generation && runtime.isActive(selected.id, key);
+        candidates[0].generation === selected.generation && candidates[0].revision === selected.revision;
     };
+    const allowed = () => sameAuthorization() && runtime.isActive(selected.id, key);
     const chunks = [];
     let size = 0;
     function writeVoice(base64) {
@@ -60,15 +73,16 @@ export class VoiceSynthesis {
     let invocation;
     try {
       await runtime.sync();
-      if (!allowed()) throw fault('VOICE_TTS_PLUGIN_UNAVAILABLE', 409);
+      if (!sameAuthorization()) throw fault('VOICE_TTS_PERMISSION_CHANGED', 403);
+      if (!runtime.isActive(selected.id, key)) throw fault('VOICE_TTS_PLUGIN_UNAVAILABLE', 409);
       const turn = {conversationKey: key, writeVoice, ...(voiceId ? {voiceIds: [voiceId]} : {})};
       const args = feature === dialogueFeature ? {...(voiceId ? {id: voiceId} : {text}), voiceAllowed, textAllowed} : voiceId ? {id: voiceId} : {text};
       invocation = await runtime.invokeFeature(feature, args, turn, {timeoutMs: 35000});
     } catch (error) {
       if (typeof error.code === 'string' && error.code.startsWith('VOICE_TTS_')) throw error;
-      if (error.message === 'PLUGIN_TIMEOUT') throw fault('VOICE_TTS_TIMEOUT', 504);
       if (error.message === 'PLUGIN_FEATURE_CONFLICT') throw fault('VOICE_TTS_PLUGIN_CONFLICT', 409);
-      if (error.message === 'PLUGIN_PERMISSION_DENIED') throw fault('VOICE_TTS_PERMISSION_CHANGED', 403);
+      if (error.message === 'PLUGIN_PERMISSION_DENIED' || !sameAuthorization()) throw fault('VOICE_TTS_PERMISSION_CHANGED', 403);
+      if (error.message === 'PLUGIN_TIMEOUT') throw fault('VOICE_TTS_TIMEOUT', 504);
       throw fault('VOICE_TTS_PLUGIN_UNAVAILABLE', 503);
     }
     if (!invocation.handled || invocation.plugin !== selected.id || invocation.generation !== selected.generation || !allowed()) {

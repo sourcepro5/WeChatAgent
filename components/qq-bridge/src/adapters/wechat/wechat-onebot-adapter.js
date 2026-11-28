@@ -49,7 +49,9 @@ export class WechatOneBotAdapter extends BaseAdapter {
 
   async start() { await this.server.start(); }
   async stop() { await this.server.stop(); }
-  async sendText({ kind, target, text, deliveryId, source, contextId }) {
+  // batch ({id, more}) marks consecutive text parts of one reply, so a foreground
+  // sender can stay in the chat between them. Each part keeps its own delivery ID.
+  async sendText({ kind, target, text, deliveryId, source, contextId, precedingDeliveryId, batch }) {
     if (kind !== 'private' && kind !== 'group') throw new TypeError('invalid WeChat kind');
     const content = String(text ?? '').trim();
     if (!content) throw new TypeError('empty WeChat message');
@@ -59,7 +61,9 @@ export class WechatOneBotAdapter extends BaseAdapter {
     const action = kind === 'group' ? 'send_group_msg' : 'send_private_msg';
     const params = { [kind === 'group' ? 'group_id' : 'user_id']: id,
       message: [{ type: 'text', data: { text: content } }],...(deliveryId?{wechatagent_delivery_id:deliveryId}:{}),
-      ...(source==='proactive'?{wechatagent_source:'proactive',wechatagent_context_id:contextId}:{}) };
+      ...(source==='proactive'?{wechatagent_source:'proactive',wechatagent_context_id:contextId,
+        ...(precedingDeliveryId?{wechatagent_preceding_delivery_id:precedingDeliveryId}:{})}:{}),
+      ...(batch&&deliveryId?{wechatagent_batch_id:batch.id,wechatagent_batch_more:batch.more===true}:{}) };
     let result;
     try{result=await this.server.action(action,params);}
     catch(error){
@@ -73,6 +77,35 @@ export class WechatOneBotAdapter extends BaseAdapter {
     this.#prune(Date.now());
     this.recentOutgoing.set(this.#fingerprint(kind, id, content), Date.now() + this.antiLoopTtlMs);
     this.stats.sends++; return { accepted: true, confirmed: true, response: result, delivered: 'database-confirmed' };
+  }
+  // The reply stopped or must wait before its next part: end the sender's held session.
+  async releaseTextBatch({batchId}){
+    await this.server.action('release_text_batch',{wechatagent_batch_id:batchId});
+  }
+  async quoteCapability({kind,target}){
+    if(kind!=='group')return {quote:false};
+    const result=await this.server.action('get_quote_capability',{kind,target:String(target)});
+    return {quote:result.data?.quote===true};
+  }
+  async sendReply({kind,target,text,replyTo,deliveryId}){
+    const content=String(text??'').trim();
+    if(kind!=='group'||!/^[1-9]\d*$/.test(String(target))||
+      typeof replyTo!=='string'||!/^[a-f0-9]{64}$/.test(replyTo)||
+      typeof deliveryId!=='string'||!/^[a-f0-9]{64}$/.test(deliveryId)||
+      !content||content.includes('\0')||Buffer.byteLength(content,'utf8')>1023)throw new TypeError('invalid WeChat quote reply');
+    let result;
+    try{
+      result=await this.server.action('send_quote_reply',{kind,target:String(target),text:content,
+        reply_to:replyTo,wechatagent_delivery_id:deliveryId});
+    }catch(error){
+      if(error.code!=='QUOTE_DELIVERY_UNCONFIRMED'||error.data?.attempted!==true)throw error;
+      return {accepted:false,attempted:true,confirmed:false,delivered:'unconfirmed',deliveryId};
+    }
+    if(result.data?.receipt!=='wechat-server-id'||result.data?.media_type!=='wechat-quote')throw new Error('WeChat quote response has no verified server receipt');
+    this.#prune(Date.now());
+    this.recentOutgoing.set(this.#fingerprint(kind,Number(target),content),Date.now()+this.antiLoopTtlMs);
+    this.stats.sends++;
+    return {accepted:true,confirmed:true,response:result,delivered:'database-confirmed'};
   }
   // Whether WCA can send a native voice reply to this chat right now.
   async voiceCapability({kind,target}){

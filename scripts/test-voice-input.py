@@ -190,6 +190,138 @@ class VoiceBoundaries(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 reader.match_outgoing_voice('contact-alpha', 'wxid_owner', 100, 105, set(), digest)
 
+    # --- the receipt of a foreground recording: matched by what the clip sounds like ---
+    @staticmethod
+    def clip(seed, frames=60, gain=1.0, lead=0, tail=0, noise=0):
+        """Speech-like PCM: a level that changes every 100 ms, from a seeded sequence. lead and tail are silence, in 100 ms."""
+        import array
+        import math
+        import random
+        levels, state = [], seed
+        for _ in range(frames):
+            state = (state * 1103515245 + 12345) % 2 ** 31
+            levels.append((80, 300, 1200, 2500, 4000, 6000, 9000, 12000)[(state >> 16) % 8])
+        rng = random.Random(seed * 7 + 1)
+        samples = array.array('h', bytes(lead * 3200))
+        for index, level in enumerate(levels):
+            for offset in range(1600):
+                value = gain * level * math.sin((index * 1600 + offset) / 5) + (rng.uniform(-noise, noise) if noise else 0)
+                samples.append(int(max(-32768, min(32767, value))))
+        samples.extend(array.array('h', bytes(tail * 3200)))
+        return samples.tobytes()
+
+    def test_level_contour_follows_the_clip_and_ignores_gain_delay_and_noise(self):
+        from wechat_voice_input import loudness_envelope, envelope_similarity, required_score, RECORDED_OTHER_SCORE
+        played = self.clip(1)
+        reference = loudness_envelope(played)
+        self.assertEqual(len(reference), 120)  # 6 s, one value per 50 ms
+        self.assertEqual(loudness_envelope(bytes(32000)), bytes(20))
+        self.assertLessEqual(max(loudness_envelope(b'\xff\x7f' * 16000)), 90)
+        self.assertEqual(loudness_envelope(played + b'\x01'), reference)  # an odd trailing byte is ignored
+        self.assertEqual(envelope_similarity(reference, reference), (1.0, 1.0, 120))
+        # A short stretch must follow more closely than a long one before it counts.
+        self.assertEqual((required_score(120), required_score(30), required_score(40) > required_score(60)), (0.75, 0.92, True))
+        # As WeChat records it: starts before playback, runs on after it, quieter, with some noise.
+        for recorded in (self.clip(1, lead=4, tail=6, gain=0.5), self.clip(1, lead=7, tail=3, gain=0.3, noise=150), self.clip(1, lead=0, tail=12)):
+            score, coverage, frames = envelope_similarity(reference, loudness_envelope(recorded))
+            self.assertGreaterEqual(score, 0.9)
+            self.assertEqual((coverage, frames), (1.0, 120))
+        # The beginning lost because recording started late.
+        score, coverage, _ = envelope_similarity(reference, loudness_envelope(played[3 * 3200:]))
+        self.assertGreaterEqual(score, 0.9)
+        self.assertEqual(coverage, 0.95)
+        # Other speech of the same length, silence and a steady tone are not this clip.
+        for other in (self.clip(2), self.clip(3, lead=4, tail=6), self.clip(9, gain=0.5)):
+            self.assertLess(envelope_similarity(reference, loudness_envelope(other))[0], RECORDED_OTHER_SCORE)
+        self.assertEqual(envelope_similarity(reference, bytes(40)), (0.0, 0.0, 0))
+        self.assertEqual(envelope_similarity(reference, loudness_envelope(self.clip(1)[:3200])), (0.0, 0.0, 0))  # too little to compare
+        # A recording cut short matches what it contains; coverage shows how much that is.
+        score, coverage, frames = envelope_similarity(reference, loudness_envelope(self.clip(1, lead=4)[:(4 + 12) * 3200]))
+        self.assertGreaterEqual(score, required_score(frames))
+        self.assertEqual((coverage, frames), (0.2, 24))
+
+    def test_an_envelope_in_a_query_decodes_with_or_without_padding(self):
+        from wechat_voice_input import decode_envelope
+        for length in range(28, 40):  # every remainder of length % 3
+            data = bytes((index * 37) % 91 for index in range(length))
+            padded = base64.urlsafe_b64encode(data).decode()
+            self.assertEqual(decode_envelope(padded), data)
+            self.assertEqual(decode_envelope(padded.rstrip("=")), data)  # as Node's base64url writes it
+        for bad in ("", "a", "ab+/", "ab cd", "abcde", None, "a" * 2001, "ab==="):
+            self.assertEqual(decode_envelope(bad), b"", bad)
+
+    def test_a_recorded_voice_is_matched_by_audio_not_by_time(self):
+        from unittest.mock import patch
+        from wechat_voice_input import loudness_envelope
+        reader = self.reader()
+        reader.own_wxid = 'owner-account'
+        reader.selected_talkers = lambda: ['filehelper']
+        reader.sticker_account_active = lambda: self.active
+        played = loudness_envelope(self.clip(1))
+        audio = {5: self.clip(1, lead=4, tail=6, gain=0.5), 6: self.clip(2, lead=4, tail=6), 7: self.clip(1, lead=3, tail=5, gain=0.4),
+                 8: self.clip(1, lead=4)[:(4 + 12) * 3200], 9: self.clip(1, lead=4, tail=100)}
+        sent = lambda local_id, **fields: {'localType': 34, 'isSend': 1, 'senderUsername': reader.own_wxid, 'localId': local_id,
+                                           'serverId': str(900000000000000000 + local_id), 'createTime': 102, **fields}
+        rows, unreadable = [], set()
+        reader.messages = lambda *args, **kwargs: list(rows)
+
+        def blob(account, record, nt, deadline=None):
+            if record['localId'] in unreadable:
+                raise RuntimeError('VOICE_AUDIO_NOT_AVAILABLE')
+            return b'clip-%d' % record['localId']
+        reader.decode_voice_pcm = lambda raw: audio[int(raw.split(b'-')[1])]
+
+        def match(excluded=()):
+            return reader.match_recorded_voice('filehelper', reader.own_wxid, 100, 140, set(excluded), played)
+
+        with patch.object(api, 'load_voice_blob', blob):
+            self.assertEqual(match(), {'match': None, 'reason': 'none', 'candidates': 0})
+            rows[:] = [sent(5)]
+            found = match()
+            self.assertEqual((found['reason'], found['candidates']), ('matched', 1))
+            self.assertEqual({key: found['match'][key] for key in ('localId', 'serverId', 'createTime', 'coverage')},
+                             {'localId': 5, 'serverId': '900000000000000005', 'createTime': 102, 'coverage': 1.0})
+            self.assertGreaterEqual(found['match']['score'], 0.9)
+            self.assertEqual(found['match']['durationMs'], 7000)
+            # A voice message sent by hand in the same seconds does not confuse the match ...
+            rows[:] = [sent(6), sent(5)]
+            self.assertEqual(match()['match']['localId'], 5)
+            # ... and can never stand in for a recording that was not sent.
+            rows[:] = [sent(6)]
+            self.assertEqual(match(), {'match': None, 'reason': 'mismatch', 'candidates': 1})
+            # A much longer recording that merely begins like the clip is something else.
+            rows[:] = [sent(9)]
+            self.assertEqual(match()['reason'], 'mismatch')
+            # Two messages that both sound like the clip: no decision.
+            rows[:] = [sent(5), sent(7)]
+            self.assertEqual(match()['reason'], 'ambiguous')
+            # Written locally, the server has not accepted it yet.
+            rows[:] = [sent(5, serverId='0')]
+            self.assertEqual(match(), {'match': None, 'reason': 'no-server-id', 'candidates': 1})
+            # The row is there, its audio is not yet: asked again later.
+            rows[:] = [sent(5)]
+            unreadable.add(5)
+            self.assertEqual(match()['reason'], 'unreadable')
+            unreadable.clear()
+            # Messages from before the recording, other senders, other types, other times.
+            self.assertEqual(match(excluded=[5])['reason'], 'none')
+            for fields in ({'senderUsername': 'someone-else'}, {'isSend': 0}, {'localType': 49}, {'createTime': 141}):
+                rows[:] = [sent(5, **fields)]
+                self.assertEqual(match()['reason'], 'none')
+            # Half a clip is found and reported as such.
+            rows[:] = [sent(8)]
+            half = match()['match']
+            self.assertEqual(half['localId'], 8)
+            self.assertLess(half['coverage'], 0.5)
+            rows[:] = [sent(5)]
+            with self.assertRaises(PermissionError):
+                reader.match_recorded_voice('other-chat', reader.own_wxid, 100, 140, set(), played)
+            with self.assertRaises(PermissionError):
+                reader.match_recorded_voice('filehelper', 'someone-else', 100, 140, set(), played)
+            self.active = False
+            with self.assertRaises(PermissionError):
+                match()
+
 
 if __name__ == '__main__':
     unittest.main()

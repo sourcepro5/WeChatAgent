@@ -2,7 +2,7 @@
 
 fish-notebook-1.1.1.zip 在 `requiresHostFeatures` 中声明 `diary-question-v1`，宿主据此把微信日记询问交给它，不再按插件 id 绑定；需要包含该能力的宿主。
 
-speech-recognition-1.6.0.zip 自带语音识别设置页，提供平台预设、模型下拉和内置短句测试。0.4.5 安装包预置该插件，可在「能力 → 能力目录」配置。插件默认关闭，已有同名插件与配置在升级时保留。ZIP 仍可独立导入支持 `voice-input-v1` 和插件页面的宿主。
+speech-recognition-1.6.0.zip 自带语音识别设置页，提供平台预设、模型下拉和内置短句测试。0.4.5 起安装包预置该插件，可在「能力 → 能力目录」配置。插件默认关闭，已有同名插件与配置在升级时保留。ZIP 仍可独立导入支持 `voice-input-v1` 和插件页面的宿主。
 
 speech-recognition-1.4.0.zip 为独立插件更新：按公共文件转写 / Chat 音频协议接入，协议、地址、模型 ID 分开配置，不再按模型名字切换厂商路径。模型别名无需登记，未知能力可通过内置短句确认。只导入此 ZIP 即可更新插件，不修改主程序或宿主捆绑版本登记。配置、升级与旧页面限制见 ../speech-recognition/README.md；校验文件与 ZIP 同目录。
 
@@ -16,4 +16,4 @@ fish-notebook-1.1.1.zip 可拖入 WeChatAgent 的“能力 → 能力目录”�
 
 1.3.0 将服务预设、模型匹配与请求适配放入插件自身，原有支持 voice-input-v1 的安装版可只导入 ZIP 更新，无需更新安装器。旧宿主的检测按钮不随 ZIP 更新，详见插件 README。
 
-语音对话 API 1.7.0 随 0.4.5 安装包预置，默认关闭。支持语音宿主能力的源码部署也可导入 [speech-synthesis-1.7.0.zip](speech-synthesis-1.7.0.zip)。
+语音对话 API 1.7.1 随 0.4.6 安装包预置，默认关闭。支持语音宿主能力的源码部署也可导入 [speech-synthesis-1.7.1.zip](speech-synthesis-1.7.1.zip)。

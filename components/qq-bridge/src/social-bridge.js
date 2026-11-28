@@ -1,4 +1,4 @@
-import {featurePlugins} from '../../../packages/plugin-api/catalog.mjs';
+import {capabilityCandidates} from '../../../packages/plugin-api/catalog.mjs';
 import {writeVoiceAttempt} from '../../../packages/plugin-api/voice-status.mjs';
 import {VoiceIngress} from './core/voice-ingress.js';
 import {replyMessageLimit} from '../../../packages/dsh-social-bridge-plugin/reply-layout-policy.mjs';
@@ -76,7 +76,7 @@ const engine = new SocialEngine({ buffer,connection, roleFor: key => personaFor(
   searchFor:searchStateFor,
   searchPolicyFor:message=>searchPolicyFor(buildConversationKey(message.platform,message.kind,message.conversation_id)),
   stickerChoicesFor: message=>adapter.stickerChoices({kind:message.kind,target:message.conversation_id,query:message.text}),
-  notebookEnabledFor:key=>featurePlugins(historyRoot,'diary-question-v1',key).length>0,
+  notebookEnabledFor:key=>capabilityCandidates(historyRoot,'diary.question@1',key).length>0,
   maxTextPartsFor:()=>replyMessageLimit(JSON.parse(fs.readFileSync(path.join(historyRoot,'config/wechatagent.json'),'utf8').replace(/^\uFEFF/,'' )).wechat),
   stickerPolicyFor: message=>stickerPolicy(config.sticker_policy_file?JSON.parse(fs.readFileSync(config.sticker_policy_file,'utf8').replace(/^\uFEFF/,'' )).wechat:wechat,buildConversationKey(message.platform,message.kind,message.conversation_id)),
   stickerLabelsFor: (message,ids)=>adapter.stickerLabels({kind:message.kind,target:message.conversation_id,ids}),
@@ -84,7 +84,10 @@ const engine = new SocialEngine({ buffer,connection, roleFor: key => personaFor(
   sendSticker: (message,id,options)=>adapter.sendSticker({kind:message.kind,target:message.conversation_id,id,...options}),
   sendVoice: (message, text, options) => adapter.sendVoiceText({ kind: message.kind, target: message.conversation_id, text, deliveryId: options?.deliveryId }),
   voiceReplyFor: message => adapter.voiceCapability({ kind: message.kind, target: message.conversation_id }).then(result => result.voice === true),
-  send: (message, text, options) => adapter.sendText({ kind: message.kind, target: message.conversation_id, text,deliveryId:options?.deliveryId }), log });
+  sendQuote: (message,text,options)=>adapter.sendReply({kind:message.kind,target:message.conversation_id,text,...options}),
+  quoteReplyFor: message=>adapter.quoteCapability({kind:message.kind,target:message.conversation_id}).then(result=>result.quote===true),
+  releaseSend: (message, batchId) => adapter.releaseTextBatch({ batchId }),
+  send: (message, text, options) => adapter.sendText({ kind: message.kind, target: message.conversation_id, text,deliveryId:options?.deliveryId,batch:options?.batch }), log });
 const memberSettings=()=>config.search_policy_file?JSON.parse(fs.readFileSync(config.search_policy_file,'utf8').replace(/^\uFEFF/,'' )).wechat:wechat;
 const memberHistory=scopeHistory(baseHistoryStore,()=> 'assistant-chat',{fixedMode:'assistant-chat'});
 const memberArchive={backfill:(...args)=>memberHistory.backfill(...args),append:(...args)=>{
@@ -106,7 +109,7 @@ const contextMaintenance = new ContextMaintenance({ buffer, social: engine,
   proactivePending: key => !!proactive.state.chats[key]?.job,
   isReady: () => connection.ready && adapter.stats.connected && !!adapter.selfId, log });
 
-const voicePluginsFor=message=>featurePlugins(historyRoot,'voice-input-v1',buildConversationKey(message.platform,message.kind,message.conversation_id));
+const voicePluginsFor=message=>capabilityCandidates(historyRoot,'voice.transcribe@1',buildConversationKey(message.platform,message.kind,message.conversation_id));
 const voiceIngress=new VoiceIngress({
   // Settings generations in effect when the voice arrived. The status goes to the
   // plugin DSH reports as the handler, else to every candidate (e.g. a conflict).

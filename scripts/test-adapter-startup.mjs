@@ -1,8 +1,30 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import net from 'node:net';import http from 'node:http';import {spawn,execFile} from 'node:child_process';import {createInterface} from 'node:readline';import {promisify} from 'node:util';import {fileURLToPath} from 'node:url';
 import {HookOneBot,adapterStartupMessage} from './hook-onebot.mjs';
 import {EventEmitter} from 'node:events';
+import {validateConfig} from './project-config.mjs';
 import {windowsPowerShellExecutable,windowsPowerShellEnvironment,taskFailureMessage} from './console-process.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+
+test('removed sending backends are rejected by configuration and adapter reload',t=>{
+ const config=JSON.parse(fs.readFileSync(path.join(root,'config/wechatagent.example.json'),'utf8'));
+ for(const sender of ['wechat-helper','wechat-helper-voice']){
+  config.runtime.sender=sender;
+  assert.throws(()=>validateConfig(config),/sender must be wechat-hook or wechat-input/);
+ }
+ const f=fixture(t),file=path.join(f.directory,'config/wechatagent.json');
+ const saved=JSON.parse(fs.readFileSync(file,'utf8'));
+ saved.runtime.sender='wechat-helper';
+ fs.writeFileSync(file,JSON.stringify(saved));
+ assert.throws(()=>f.adapter.reload(),/HOOK_NT_CONFIG_REQUIRED/);
+ assert.deepEqual(f.calls,[]);
+});
+
+test('the removed voice-only command fails before contacting a sender',async()=>{
+ const {stdout,stderr}=await promisify(execFile)(process.execPath,[path.join(root,'scripts/hook-onebot.mjs'),'--helper-voice-only','--check'],{windowsHide:true,timeout:10000}).then(()=>assert.fail('removed command was accepted'),error=>error);
+ assert.equal(stdout,'');
+ assert.match(stderr,/ADAPTER_ARGUMENT_UNSUPPORTED/);
+});
+
 function fixture(t){
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'adapter-startup-'));
  for(const dir of ['config','state/hook'])fs.mkdirSync(path.join(directory,dir),{recursive:true});
@@ -91,7 +113,10 @@ if(-not $failed -or $script:spawned){throw 'foreign bound socket was reused or c
  const run=await promisify(execFile)(windowsPowerShellExecutable(),['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',file,'-Manage',path.join(root,'scripts/manage.ps1'),'-Port',String(bound.port),'-Owner',String(bound.pid)],options);assert.match(run.stdout,/rejected the bound socket/);
  const request={ports:[bound.port],wechatExecutable:'C:/fixture/not-Weixin.exe',protectedPids:[process.pid],includeMatchingWeChat:false};
  const inspection=await promisify(execFile)(windowsPowerShellExecutable(),['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(root,'scripts/process-recovery.ps1'),'-Mode','Inspect','-RequestBase64',Buffer.from(JSON.stringify(request)).toString('base64')],options);
- const item=JSON.parse(inspection.stdout).items.find(item=>item.pid===bound.pid);assert(item,'Bound owner must be offered for inspection');assert(item.ports.includes(bound.port));assert.match(item.reason,/绑定/);
+ const items=JSON.parse(inspection.stdout).items;
+ const item=items.find(entry=>entry.pid===bound.pid);
+ assert(item,'Missing bound owner '+bound.pid+' for port '+bound.port+'; observed owners: '+items.map(entry=>entry.pid).join(','));
+ assert(item.ports.includes(bound.port));assert.match(item.reason,/绑定/);
 });
 
 test('supervisor readiness checks reject a foreign listener, wrong project and legacy status, including a startup race',{skip:process.platform!=='win32'},async t=>{
@@ -120,6 +145,70 @@ if(-not $failed -or $script:spawned -ne 1){throw 'startup race was accepted'}
  const result=await promisify(execFile)(windowsPowerShellExecutable(),['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',file,'-Manage',path.join(root,'scripts/manage.ps1')],{windowsHide:true,env:windowsPowerShellEnvironment(),timeout:20000});assert.match(result.stdout,/identity and startup race checks passed/);
 });
 
+test('an endpoint with a missing TCP state can reuse the authenticated owned reader, but does not bypass readiness or ownership',{skip:process.platform!=='win32'},async t=>{
+ const f=fixture(t),file=path.join(f.directory,'supervisor-unknown-state.ps1');
+ fs.writeFileSync(file,String.raw`
+param([string]$Manage)
+$ErrorActionPreference='Stop'
+$ast=[Management.Automation.Language.Parser]::ParseFile($Manage,[ref]$null,[ref]$null)
+foreach($name in @('Get-PortBindings','Test-ServiceReady','Start-ServiceProcess')){
+    $definition=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+    Invoke-Expression $definition.Extent.Text
+}
+$root=$PSScriptRoot
+$stateDir=Join-Path $root 'state'
+$script:record=@{reader=@{pid=777}}
+$script:owner=777
+$script:tcpState=$null
+$script:reachable=$true
+$script:healthy=$true
+function Get-NetTCPConnection {
+    param($LocalPort,$ErrorAction)
+    [pscustomobject]@{State=$script:tcpState;LocalAddress='127.0.0.1';RemotePort=0;OwningProcess=$script:owner}
+    [pscustomobject]@{State=$null;LocalAddress='127.0.0.1';RemotePort=1234;OwningProcess=999}
+    [pscustomobject]@{State=$null;LocalAddress='::';RemotePort=0;OwningProcess=999}
+}
+function Invoke-RestMethod {
+    param($Uri,$Headers,$TimeoutSec)
+    if($Uri -ne 'http://127.0.0.1:5032/api/v1/reader/status' -or $Headers.Authorization -ne 'Bearer fixture'){throw 'wrong reader probe'}
+    if(-not $script:reachable){throw 'connection refused'}
+    [pscustomobject]@{success=$script:healthy;backend='weflow-cli-nt';ownWxid='fixture';accountDirectory='fixture'}
+}
+function Test-Port { param($Port) return $script:reachable }
+function Owned-Process { param($Item) if($Item){[pscustomobject]@{ProcessId=$Item.pid}} }
+function Get-Process {
+    param($Id,$ErrorAction)
+    $process=[pscustomobject]@{Id=$Id;HasExited=$false}
+    $process | Add-Member ScriptMethod Refresh {}
+    return $process
+}
+function Start-Process { throw 'must not start a second service' }
+function Assert-PortBindable { throw 'the owned endpoint was lost in preflight' }
+
+foreach($state in @($null,0)){
+    $script:tcpState=$state
+    if(-not(Test-ServiceReady 'reader' 5032 777)){throw 'ready reader was rejected'}
+    Start-ServiceProcess 'reader' 'fixture.exe' '' $root 'reader.py' 5032 $false
+}
+$script:healthy=$false
+if(Test-ServiceReady 'reader' 5032 777){throw 'unhealthy reader was accepted'}
+$script:healthy=$true
+$script:reachable=$false
+if(Test-ServiceReady 'reader' 5032 777){throw 'unreachable reader was accepted'}
+if(Test-ServiceReady 'bridge' 5032 777){throw 'unknown-state bound socket was accepted as a listener'}
+$script:reachable=$true
+if(-not(Test-ServiceReady 'bridge' 5032 777)){throw 'reachable unknown-state listener was rejected'}
+$script:owner=999
+try{Test-ServiceReady 'reader' 5032 777|Out-Null;throw 'foreign owner was accepted'}
+catch{if($_.Exception.Message -notmatch 'SERVICE_PORT_OWNER_MISMATCH'){throw}}
+try{Start-ServiceProcess 'reader' 'fixture.exe' '' $root 'reader.py' 5032 $false;throw 'foreign owner was reused'}
+catch{if($_.Exception.Message -notmatch 'SERVICE_PORT_IN_USE'){throw}}
+'Unknown TCP state handled with ownership and readiness checks'
+`);
+ const result=await promisify(execFile)(windowsPowerShellExecutable(),['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',file,'-Manage',path.join(root,'scripts/manage.ps1')],{windowsHide:true,env:windowsPowerShellEnvironment(),timeout:20000});
+ assert.match(result.stdout,/Unknown TCP state handled/);
+});
+
 test('supervisor starts and reuses the real owned child only after PID and HTTP identity match',{skip:process.platform!=='win32'},async t=>{
  const f=fixture(t);fs.mkdirSync(path.join(f.directory,'state/logs'),{recursive:true});
  const entry=path.join(f.directory,'owned-service.mjs'),script=path.join(f.directory,'supervisor-live.ps1');
@@ -129,7 +218,7 @@ test('supervisor starts and reuses the real owned child only after PID and HTTP 
 param([string]$Manage,[string]$Node,[string]$Entry,[int]$Port)
 $ErrorActionPreference='Stop';$tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($Manage,[ref]$tokens,[ref]$errors)
-foreach($name in @('Save-Record','Owned-Process','Stop-Services','Get-PortBindings','Assert-PortBindable','Test-ServiceReady','Start-ServiceProcess')){$definition=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true);Invoke-Expression $definition.Extent.Text}
+foreach($name in @('Save-Record','Test-Port','Owned-Process','Stop-Services','Get-PortBindings','Assert-PortBindable','Test-ServiceReady','Start-ServiceProcess')){$definition=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true);Invoke-Expression $definition.Extent.Text}
 $root=$PSScriptRoot;$stateDir=Join-Path $root 'state';$recordFile=Join-Path $stateDir 'runtime.json';$script:record=@{}
 try{
  Start-ServiceProcess 'adapter' $Node ('"'+$Entry+'" '+$Port) $root $Entry $Port $false
