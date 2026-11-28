@@ -17,12 +17,12 @@
 WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 DeepSeek Harness（DSH），还能通过微信交办已授权的任务。
 有问题可以添加Q群：550582874
 
-**[下载 Windows 安装器](https://github.com/sourcepro5/WeChatAgent/releases/tag/v0.4.5)** · [快速开始](#快速开始) · [语音设置](#语音设置) · [插件下载](#插件安装) · [使用教程](#使用教程) · [发布说明](RELEASE_NOTES.md)
+**[构建本分支的 Windows 安装器](docs/INSTALLER_RELEASE.md#构建安装器)** · [快速开始](#快速开始) · [语音设置](#语音设置) · [插件下载](#插件安装) · [使用教程](#使用教程) · [发布说明](RELEASE_NOTES.md)
 
 
 ## 能做什么
 
-- **人格聊天**：为好友和群聊绑定人格，独立保留上下文，支持图片与表情理解；发送能力依所选微信适配版本而定。
+- **人格聊天**支持为每个好友或群聊分别设置人格、保留上下文。模型可以结合文字、图片、表情和引用消息决定怎样回应。
 - **远程助手**：通过微信交办任务，使用当前聊天已授权的 DSH 工具与技能。
 - **语音对话**：转写收到的微信语音。配置语音对话 API 后，DSH 可以沿用当前人格和上下文，按每轮对话选择文字回复或微信原生语音。
 - **能力扩展**：按需启用联网搜索、公开网页阅读和 ZIP 插件，为指定聊天配置能力与权限；插件可自带页面和配置页。
@@ -30,23 +30,12 @@ WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 Deep
 
 ## 开始之前
 
-- 使用 Windows 10/11 x64。
-- 使用与当前发行版匹配的微信客户端。
-- 单独安装 DSH，并配置可用的模型账号。
-- 图片理解需要所选模型支持图片输入。
-- 模型调用、搜索等能力可能产生费用或消耗额度。
-- 初始允许的聊天范围为空，需要手动添加好友或群聊。
+- 准备 Windows 10/11 x64 和微信 4.2.0.53，在这台电脑上登录微信。
+- 单独安装 DeepSeek Harness（DSH），并配置可用的模型账号。图片理解需要支持图片输入的模型。
+- 想让机器人发送微信语音气泡时，还需要在本机配置 VB-CABLE 虚拟音频线。
+- 模型调用、搜索等能力可能消耗额度。首次启动时允许回复的聊天名单为空。
 
-安装版包含所需的 Node.js、Python 和读取依赖，
-普通用户无需安装开发工具。
-
-当前兼容版本和安装范围见
-[安装说明](docs/INSTALLER_RELEASE.md)。
-
-**0.4.5 全新安装使用微信 4.2.0.12 x64。** 升级保留已有客户端选择、账号和数据，可在连接设置中切换微信。
-
-- **原生发送（Hook）**是默认方式。4.2.0.12 已在文件传输助手验收文字、普通图片、原生动画表情和语音气泡的服务器回执。普通图片验收覆盖底层发送 API。4.2 Hook 暂未支持常规文件或引用发送，群聊真实 @ 尚未实发验收。[4.2 适配范围](docs/WECHAT_4_2_0_12.md)
-- **前台模拟输入（实验）**可在“设置 → 连接设置 → 微信发送方式”切换。安装器已内置运行依赖，使用未加载 Hook 的微信发送文字与普通文件。实验性前台录音需要 VB-CABLE，目前限微信 4.2.0.12 的文件传输助手。[前台模式设置](docs/FOREGROUND_INPUT.md)
+Windows 安装包已包含 Node.js、Python、OCR 运行环境和桌面发送组件。使用源码运行时，请先安装 Node.js 22.13 或以上版本和支持 venv 的 Python，再按[源码准备](docs/INSTALLER_RELEASE.md#源码准备)启动控制台。
 
 ## 快速开始
 
@@ -54,23 +43,17 @@ WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 Deep
 
 ### 1. 下载并安装
 
-从 [0.4.5 Release](https://github.com/sourcepro5/WeChatAgent/releases/tag/v0.4.5) 下载 `WeChatAgent-Setup-0.4.5-x64.exe`。同页可下载源码包、插件 ZIP 和 SHA-256 校验清单。
+本分支面向微信 4.2.0.53。可按[源码准备](docs/INSTALLER_RELEASE.md#源码准备)直接运行，也可按[构建安装器](docs/INSTALLER_RELEASE.md#构建安装器)从当前提交生成 Windows x64 安装包。
 
-运行安装器，选择安装根目录：
-
-- `app/`：程序文件。
-- `data/`：WeChatAgent 配置、缓存和运行数据。
+运行安装器并选择安装根目录。程序放在 `app/`，配置、缓存和运行数据保存在同级的 `data/`。
 
 ### 2. 连接微信
 
-打开 WeChatAgent，进入首次配置：
+1. 打开 WeChatAgent，在“设置 → 微信与 DSH”选择已安装的 `Weixin.exe`，确认微信已登录。
+2. 自动查找并选择当前账号，完成数据库连接验证。
+3. 在“微信发送方式”中，将发送按键设置成与微信一致的 Enter 或 Ctrl+Enter。默认通过 OCR 定位，开启“UIA 快速模式”可改用控件定位。
 
-1. 打开匹配微信并登录。
-2. 自动查找账号，选择当前使用的账号。
-3. 连接并验证数据库。
-
-**完成标志：** 账号与数据库验证通过。
-
+发送时会短暂借用微信窗口的焦点。需要在同一台电脑上继续工作时，可以设置“你在用电脑时延后发送”。[桌面发送设置](docs/FOREGROUND_INPUT.md)
 
 ### 3. 连接 DSH
 
@@ -81,8 +64,9 @@ WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 Deep
 
 详细步骤见 [连接 DSH](docs/EXTERNAL_DSH.md)。
 
-
 ### 4. 添加第一个聊天
+
+从旧 fork 或使用数字聊天 ID 的版本切换时，请在新的安装根目录开始配置，并在这里重新选择好友或群。
 
 1. 进入“聊天”，添加一个用于测试的好友。
 2. 点击“设置此聊天”。
@@ -124,7 +108,7 @@ WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 Deep
 | 为指定聊天分配工具与技能 | [能力授权](docs/DSH_CHAT_ACCESS.md) |
 | 接收附件、回传任务成果 | [文件收发](docs/FILE_TRANSFER.md) |
 | 配置转写、语音合成和音色 | [语音对话](docs/VOICE_OUTPUT.md) |
-| 使用前台模式发送文字和普通文件 | [前台模拟输入](docs/FOREGROUND_INPUT.md) |
+| 选择 OCR 或 UIA，设置逐字输入、离屏或恢复草稿 | [桌面发送](docs/FOREGROUND_INPUT.md) |
 | 添加和管理表情 | [表情管理](docs/STICKER_MANAGER.md) |
 | 接入 dsh-meme 图库 | [图库接入](docs/DSH_MEME.md) |
 | 安装鱼的记事本 | [记事本插件](docs/FISH_NOTEBOOK.md) |
@@ -134,29 +118,29 @@ WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 Deep
 
 ## 语音设置
 
-Windows 安装器预置语音识别 API 1.6.0 和语音对话 API 1.7.0，两者默认关闭。在“能力 → 能力目录”打开插件配置。
+桌面安装器内置“语音识别 API”和“语音对话 API”，两者默认关闭。在“能力 → 能力目录”选择需要的插件，配置服务并授权聊天。
 
-- **语音转文字**。在语音识别 API 填写服务地址、密钥和模型，允许插件运行后用内置短句测试，再为目标聊天授权语音读取。[识别配置](docs/VOICE_INPUT.md)
-- **语音回复**。在语音对话 API 中配置合成服务，选专用 TTS 或 Realtime 朗读，再试听模型与音色。使用 DSH 回复模式时，由当前聊天模型逐轮选择输出形式。需要转写时，可在插件中选择实时识别或单条识别。同一聊天只授权一个转写插件。[对话、提供商和音色设置](docs/VOICE_OUTPUT.md)
+- 使用**语音转文字**时，在语音识别 API 填写服务地址、密钥和模型，允许插件运行后用内置短句测试，再为目标聊天授权语音读取。[识别配置](docs/VOICE_INPUT.md)
+- 使用**语音回复**时，在语音对话 API 配置合成服务，选专用 TTS 或 Realtime 朗读，再试听模型与音色。使用 DSH 回复模式时，由当前聊天模型逐轮选择输出形式。需要转写时，可在插件中选择实时识别或单条识别。同一聊天只授权一个转写插件。[对话、提供商和音色设置](docs/VOICE_OUTPUT.md)
+
+本地转写可使用 Whisper，语音合成可使用 GPT-SoVITS。在连接设置中打开“本地语音服务与模型方案”，保存解释器和模型位置，选择方案并点击“保存并使用”。[配置 Whisper](docs/LOCAL_WHISPER.md) · [配置 GPT-SoVITS](docs/LOCAL_GPT_SOVITS.md)
 
 ## 插件安装
-
-语音识别 API 1.6.0 和语音对话 API 1.7.0 随 0.4.5 安装器预置，可在「能力 → 能力目录」直接配置，默认关闭。
 
 ### 下载插件包
 
 插件压缩包位于仓库的 [`optional-extensions/packages/`](optional-extensions/packages/) 目录。
-下载源码后可在该目录找到，也可以点击下表直接下载。
+下表列出可用的压缩包和对应教程。
 
 | 插件 | 下载 ZIP | 使用说明 |
 | --- | --- | --- |
-| 语音对话 API | [speech-synthesis-1.7.0.zip](optional-extensions/packages/speech-synthesis-1.7.0.zip) | [语音合成、实时和单条转写](docs/VOICE_OUTPUT.md) |
-| 语音识别 API | [speech-recognition-1.6.0.zip](optional-extensions/packages/speech-recognition-1.6.0.zip) | [API 配置与语音转写](docs/VOICE_INPUT.md) |
+| 语音对话 API | [speech-synthesis-1.8.2.zip](optional-extensions/packages/speech-synthesis-1.8.2.zip) | [语音合成、实时和单条转写](docs/VOICE_OUTPUT.md) |
+| 语音识别 API | [speech-recognition-1.7.2.zip](optional-extensions/packages/speech-recognition-1.7.2.zip) | [API 配置与语音转写](docs/VOICE_INPUT.md) |
 | 鱼的记事本 | [fish-notebook-1.1.1.zip](optional-extensions/packages/fish-notebook-1.1.1.zip) | [记事本插件说明](docs/FISH_NOTEBOOK.md) |
 
 每个 ZIP 都附有同名的 `.sha256` 校验文件，位于同一目录。安装时直接导入 ZIP，无需解压。
 
-这些插件的当前版本自带页面。语音对话 API 1.7.0 需要 0.4.5 的语音宿主，独立语音识别 API 与鱼的记事本支持 0.4.3 及以上版本。旧版宿主缺少所需能力时会拒绝导入，请先升级主程序。
+导入插件时，控制台会检查所需的宿主能力。两个语音插件使用 `audio-segments-v1` 读取分段音频，鱼的记事本使用 `diary-question-v1` 处理日记询问。
 
 ### 安装步骤
 
@@ -183,7 +167,7 @@ WeChatAgent 插件与 DSH 插件分别管理，安装包不通用。
 
 ### 自建搜索后端总是超时怎么办？
 
-自建 Search API 或响应较慢的搜索后端，可在“能力 → 联网与阅读 → 搜索次数、缓存与超时”将搜索超时调为 30–60 秒；配置 `wechat.search.timeoutMs` 的单位为毫秒，例如 `45000`。默认仍为 20 秒，已有设置不变。若报 `native_timeout`，还需检查 DSH 与后端自身的时限；外层等待不会延长内部超时。详见 [联网搜索说明](docs/WEB_SEARCH.md)。
+自建 Search API 或响应较慢的搜索后端，可在“能力 → 联网默认设置 → 搜索次数、缓存与超时”将搜索超时调为 30–60 秒；配置 `wechat.search.timeoutMs` 的单位为毫秒，例如 `45000`。默认仍为 20 秒，已有设置不变。若报 `native_timeout`，还需检查 DSH 与后端自身的时限；外层等待不会延长内部超时。详见 [联网搜索说明](docs/WEB_SEARCH.md)。
 
 ### 添加好友后为什么没有回复？
 
@@ -199,15 +183,15 @@ WeChatAgent 插件与 DSH 插件分别管理，安装包不通用。
 
 确认添加的是当前安装位置提供的插件，
 并从托盘完整退出、重新打开 DSH。
-进一步检查“设置 → 维护 → 诊断”中的连接结果。
+进一步检查“设置 → 诊断”中的连接结果。
 
 ### 更新 DSH 后为什么不回复了？
 
-DSH 0.2.2 调整了工具附加流程，WeChatAgent 0.4.2 及更早版本可能在对话开始时报 `turn_error`。升级到 0.4.5 后，准备连接配置，从托盘完整退出并重开 DSH，再启动 WeChatAgent 服务。
+在“设置 → 诊断”重新准备配置，确认 DSH 已加载当前安装目录里的桥接插件，然后从托盘完整退出并重开 DSH，再启动 WeChatAgent 服务。
 
 ### 切换微信程序时提示版本不匹配？
 
-在“设置 → 微信与 DSH”中重新选择已准备好的 Weixin.exe，程序会自动读取精确版本并核验签名与发送组件，路径和版本一起保存。只接受当前发行版已适配、组件已就绪的版本；详见 [微信程序与版本选择](docs/WECHAT_CLIENT_SELECTION.md)。
+在“设置 → 微信与 DSH”重新选择微信安装目录中的 `Weixin.exe`。如果提示版本不匹配，先核对微信的完整版本号和所安装发行版的支持范围。[微信程序与版本选择](docs/WECHAT_CLIENT_SELECTION.md)
 
 ### 关闭窗口后为什么还在运行？
 
@@ -216,13 +200,11 @@ DSH 0.2.2 调整了工具附加流程，WeChatAgent 0.4.2 及更早版本可能�
 
 ### 升级会丢失数据吗？
 
-同位置升级沿用已有数据位置。
-更换位置时，需要核对迁移来源与目标。
-详细说明见 [数据迁移](docs/DATA_STORAGE.md)。
+升级前先核对发送队列并备份数据目录。「WeChatAgent Desktop」同位置升级沿用其数据。从旧 fork 切换时，使用新的安装根目录和空数据目录完成首次配置。[数据位置与迁移](docs/DATA_STORAGE.md)
 
 ### 为什么看不到表情包
 
-先确认电脑微信是否已有该表情的完整副本。本机缺失且下载开关关闭时，日志会显示 `STICKER_CDN_DISABLED`。如允许从腾讯补充下载，在“表情包 → 来源和搜索 → 缺失资源下载与版本兼容”开启“允许从腾讯下载缺失的表情包”，保存后重试；已有本机副本仍可直接读取。
+先确认电脑微信是否已有该表情的完整副本。本机缺失且下载开关关闭时，日志会显示 `STICKER_CDN_DISABLED`。如允许从腾讯补充下载，在“表情包 → 来源与搜索 → 缺失资源下载与旧版兼容”开启“允许从腾讯下载缺失的表情包”，保存后重试；已有本机副本仍可直接读取。
 
 ## 升级与更新
 
@@ -242,7 +224,7 @@ DSH 0.2.2 调整了工具附加流程，WeChatAgent 0.4.2 及更早版本可能�
 开发前请了解目录职责、外部组件和构建前置条件。
 
 - [项目目录](docs/PROJECT_LAYOUT.md)
-- [构建说明](docs/INSTALLER_RELEASE.md#构建)
+- [构建安装器](docs/INSTALLER_RELEASE.md#构建安装器)
 - [插件开发](docs/PLUGIN_DEVELOPMENT.md)
 
 
