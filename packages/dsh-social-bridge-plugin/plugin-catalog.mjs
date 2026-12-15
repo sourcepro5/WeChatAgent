@@ -4,6 +4,9 @@ import {pathToFileURL} from 'node:url';
 export const name='wechat-tool-catalog';
 export const inject=['tools'];
 const ORIGINS = Symbol.for('wechatagent.tool-origins.v1');
+const CORDIS_ROOT = Symbol.for('cordis.root');
+// New Cordis exposes Context.root as a symbol, while older contexts may use a property.
+const rootOf = ctx => ctx[CORDIS_ROOT] ?? ('root' in ctx ? ctx.root : ctx) ?? ctx;
 const text = (value, limit = 200) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, limit) : '';
 export function localizedText(value) {
   if (typeof value === 'string') return text(value, 500);
@@ -23,7 +26,7 @@ function packageName(moduleName) {
 /** Observe the documented Cordis service accessor; never replace the registry,
  * tool definitions, execution callbacks, or returned lifecycle disposers. */
 export function trackToolOrigins(ctx) {
-  const root = ctx.root ?? ctx;
+  const root = rootOf(ctx);
   if (root[ORIGINS]) {
     const shared = root[ORIGINS]; shared.references++;
     return subscription(root, shared);
@@ -92,7 +95,7 @@ export function upsertToolCatalogPatch(input,root) {
 const sourceFor = (ctx, tools, scope, name) => {
   try {
     const definition = tools.get?.(name, scope);
-    return definition && (ctx.root ?? ctx)[ORIGINS]?.definitions.get(definition);
+    return definition && rootOf(ctx)[ORIGINS]?.definitions.get(definition);
   } catch { return undefined; }
 };
 const sameEntry = (row, origin) => row.entryId && row.entryId === origin.entryId;

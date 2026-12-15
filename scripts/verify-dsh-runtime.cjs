@@ -1,4 +1,5 @@
-// Run with the selected DSH executable and ELECTRON_RUN_AS_NODE=1.
+// Run with the selected desktop executable and ELECTRON_RUN_AS_NODE=1,
+// or with Node and --npm-prefix pointing to an isolated DSH npm install.
 // Uses the real DSH runtime with an offline model adapter and isolated data.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -9,19 +10,23 @@ const { pathToFileURL } = require('node:url');
 
 (async () => {
   const project = path.resolve(process.env.WECHATAGENT_VERIFY_PROJECT || path.join(__dirname, '..'));
-  const source = path.resolve(process.argv[2] || 'E:/DSH');
-  const fixture = fs.mkdtempSync(path.join(project, 'state', 'dsh-020-compat-'));
+  const npmInstall = process.argv[2] === '--npm-prefix';
+  const source = path.resolve(npmInstall ? process.argv[3] : process.argv[2] || 'E:/DSH');
+  const desktopRuntime = path.join(source, 'resources/app.asar/dsh');
+  const modules = path.join(npmInstall ? source : desktopRuntime, 'node_modules');
+  const base = path.join(modules, '@deepseek-ai');
+  const dshManifest = path.join(npmInstall ? path.join(base, 'dsh') : desktopRuntime, 'package.json');
+  const loaderBase = pathToFileURL(dshManifest).href;
+  const {version: actualVersion} = JSON.parse(fs.readFileSync(dshManifest, 'utf8'));
+  const fixture = fs.mkdtempSync(path.join(project, 'state', `dsh-${actualVersion}-compat-`));
   const home = path.join(fixture, 'home');
   process.env.DSH_HOME = home;
   process.env.DSH_TELEMETRY_DISABLED = '1';
   fs.mkdirSync(path.join(fixture, 'state'), { recursive: true });
-  const base = path.join(source, 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai');
   const mod = name => import(pathToFileURL(path.join(base, name, 'lib/index.js')).href);
   const boot = await mod('dsh-app-boot');
   const sdk = await mod('dsh-llm');
   const toolSdk = await mod('dsh-tools');
-  const actualVersion = JSON.parse(fs.readFileSync(path.join(source, 'resources/app.asar/package.json'))).version;
-  assert.match(actualVersion, /^0\.2\.\d+(?:-.*)?$/, 'verification requires the supported DSH 0.2 runtime');
   const plugin = path.join(project, 'packages/dsh-social-bridge-plugin');
   assert.equal(boot.evaluatePluginCompatibility(JSON.parse(fs.readFileSync(path.join(plugin, 'package.json'))), {}, actualVersion), undefined);
   const persona = '你是用于兼容验收的测试助手，只回复 SILENT。';
@@ -31,17 +36,25 @@ const { pathToFileURL } = require('node:url');
   const portProbe = http.createServer();
   await new Promise(resolve => portProbe.listen(0, '127.0.0.1', resolve));
   const port = portProbe.address().port; await new Promise(resolve => portProbe.close(resolve));
-  const rows = ['dsh-llm','dsh-session','dsh-session-projection','dsh-system-prompt','dsh-tools','dsh-agent','dsh-agent-loop','dsh-session-title'].map((name, i) => ({id:'core-'+i, name:'@deepseek-ai/'+name, config:{}}));
+  const splitSessionStore = fs.existsSync(path.join(base, 'dsh-session-store/package.json'));
+  const nativeToolRegistry = fs.existsSync(path.join(base, 'dsh-tool-registry-native/package.json'));
+  const sessionStore = splitSessionStore ? 'dsh-session-store' : 'dsh-session';
+  const rows = ['dsh-llm',sessionStore,'dsh-session-projection','dsh-system-prompt','dsh-tools','dsh-agent','dsh-agent-loop','dsh-session-title'].map((name, i) => ({id:'core-'+i, name:'@deepseek-ai/'+name, config:{}}));
   rows[3].config={personaPrefix:''};
   rows[7].config={fallbackMaxWords:5,fallbackMaxBytes:40,maxTitleBytes:80};
   rows.push({id:'tokens',name:'@deepseek-ai/dsh-token-meter'});
   rows.push({id:'image-offload',name:'@deepseek-ai/dsh-compaction-image-offload'});
   rows.push({id:'persist',name:'@deepseek-ai/dsh-session-persistence-jsonl',config:{root:path.join(home,'sessions')}});
+  if (splitSessionStore) rows.push({id:'session-data',name:'@deepseek-ai/dsh-session-data-persisted'});
+  if (nativeToolRegistry) {
+    rows.push({id:'native-tool-registry',name:'@deepseek-ai/dsh-tool-registry-native'});
+  }
   rows.push({id:'storage',name:'@deepseek-ai/dsh-storage'});
   rows.push({id:'storage-json',name:'@deepseek-ai/dsh-storage-json',config:{root:path.join(home,'storage')}});
   rows.push({id:'storage-domain',name:'@deepseek-ai/dsh-storage-domain',config:{backend:'json'}});
   rows.push({id:'workspaces',name:'@deepseek-ai/dsh-workspace'});
   rows.push({id:'attachments',name:'@deepseek-ai/dsh-attachment-local',config:{dshHome:home}});
+  rows.push({id:'wechat-tool-catalog',name:pathToFileURL(path.join(plugin,'plugin-catalog.mjs')).href});
   rows.push({id:'presets',name:'@deepseek-ai/dsh-agent-preset-registry',config:{default:'wechat-social'}});
   rows.push({id:'social-preset',name:'@deepseek-ai/dsh-agent-preset',config:{id:'wechat-social',name:'微信测试',plugins:[
     {id:'persona',name:pathToFileURL(path.join(base,'dsh-persona/lib/index.js')).href,config:{prefix:persona,suffix:'',includeRuntimeContext:false}},
@@ -53,12 +66,18 @@ const { pathToFileURL } = require('node:url');
   let ctx, reader;
   const calls = [];
   try {
-    ctx = await boot.boot('WeChatAgent compatibility',configFile,[],undefined,pathToFileURL(path.join(source,'resources/app.asar/dsh/package.json')).href);
-    let failVision=false;
+    ctx = await boot.boot('WeChatAgent compatibility',configFile,[],undefined,loaderBase);
+    assert.equal(ctx.get('wechatToolCatalog')?.version,1);
+    let failVision=false, seedLegacyToolRemoval;
     class Adapter extends sdk.LlmAdapter {
       async resolveModel(provider,id) { return {provider,id,name:id,inputModalities:['text','image'],contextWindow:65536,maxOutputTokens:4096,toolUpdate:'in-history'}; }
       async *stream(options) {
         calls.push(options);
+        if (seedLegacyToolRemoval) {
+          const seed = seedLegacyToolRemoval;
+          seedLegacyToolRemoval = undefined;
+          seed();
+        }
         let output='SILENT';
         if(options.messages.at(-1)?.source?.kind==='wechat-history-summary'){
           const text=options.messages.at(-1).content[0].text,packet=JSON.parse(text.slice(text.lastIndexOf('\n')+1));output=packet.records.map(r=>r.speaker+'：'+r.text.slice(0,60)+' [#'+r.id+']').join('\n').slice(0,3000);
@@ -89,7 +108,7 @@ const { pathToFileURL } = require('node:url');
       }
     }
     ctx.llm.registerAdapter(['offline-test'],new Adapter());
-    const sharp = require(path.join(source,'resources/app.asar/dsh/node_modules/sharp'));
+    const sharp = require(path.join(modules, 'sharp'));
     const image = await sharp({create:{width:2,height:2,channels:3,background:{r:0,g:150,b:150}}}).png().toBuffer();
     const imageId = crypto.createHash('sha256').update(image).digest('hex');
     const key = 'wechat:private:offline-dsh-020';
@@ -114,17 +133,29 @@ const { pathToFileURL } = require('node:url');
       async execute(){throw new Error('Social fixture tools must never execute');},
     }));
     for(const tool of lateTools)socialAgent.ctx.tools.register(tool);
-    // Reproduce the pre-fix presentation in this isolated offline fixture.
     const legacySchemas=lateTools.map(({name,description,parameters})=>({name,description,parameters}));
-    const removeLegacyOverride=socialAgent.ctx.on('system-prompt/assemble',async(_assembly,_context,next)=>({...await next(),tools:legacySchemas}),{prepend:true});
-    const legacyFailure=await rpc('/followup',{...identity,message:'旧版定时工具污染复现'},true);
-    assert.equal(legacyFailure.code,'INVALID_REQUEST','The fixture must reproduce the deferred-only failure');
-    assert(calls.at(-1).tools.every(tool=>tool.deferLoading===true));
-    removeLegacyOverride();
+    if (nativeToolRegistry) {
+      // The new registry captures tools before prompt assembly. Seed the old log entry directly.
+      seedLegacyToolRemoval = () => {
+        const {turn, step} = socialAgent.session.snapshotEvents().findLast(event =>
+          Number.isInteger(event.data?.turn) && Number.isInteger(event.data?.step)).data;
+        const message = sdk.createDeveloperMessage({source:{kind:'tool-registry'},
+          content: legacySchemas.map(tool => ({type:'tool-removal', toolName:tool.name}))});
+        socialAgent.session.append('developer/message', {turn, step, message}, {surfaceOp:'append'});
+      };
+      await rpc('/followup',{...identity,message:'载入一条旧工具声明'});
+    } else {
+      // Reproduce the pre-fix presentation on the legacy prompt pipeline.
+      const removeLegacyOverride=socialAgent.ctx.on('system-prompt/assemble',async(_assembly,_context,next)=>({...await next(),tools:legacySchemas}),{prepend:true});
+      const legacyFailure=await rpc('/followup',{...identity,message:'旧版定时工具污染复现'},true);
+      assert.equal(legacyFailure.code,'INVALID_REQUEST','The fixture must reproduce the deferred-only failure');
+      assert(calls.at(-1).tools.every(tool=>tool.deferLoading===true));
+      removeLegacyOverride();
+    }
     const recovered=await rpc('/followup',{...identity,message:'修复后的历史工具隔离测试'});
     assert.equal(recovered.text,'SILENT');assert.equal(calls.at(-1).tools?.length ?? 0,0);
     assert(socialAgent.session.snapshotEvents().some(event=>event.type==='user/message'&&event.data.source?.socialToolMetadataRetired));
-    assert(socialAgent.session.snapshotEvents().some(event=>event.type==='developer/message'&&event.data.message?.content.some(block=>block.type==='tool-addition')),'Original tool-change history must be retained for audit');
+    assert(socialAgent.session.snapshotEvents().some(event=>event.type==='developer/message'&&event.data.message?.content.some(block=>block.type===(nativeToolRegistry?'tool-removal':'tool-addition'))),'Original tool-change history must be retained for audit');
     const coding=await ctx.agents.create({sessionId:'coding-tool-isolation-fixture',meta:{cwd:fixture},agentOptions:{provider:'offline-test',model:'test-image'}});
     coding.agent.ctx.tools.register(lateTools[0]);
     const codingAssembly=await ctx.systemPrompt.assemble({scope:coding.agent});
@@ -164,7 +195,7 @@ const { pathToFileURL } = require('node:url');
     const damagedLog=files.find(file=>file.includes(damagedConfigured.sessionId+path.sep)&&file.endsWith('session.v4.jsonl.zstd'));
     assert(damagedLog,'damaged fixture must have a real compressed history');
     const damagedHash=crypto.createHash('sha256').update(fs.readFileSync(damagedLog)).digest('hex');
-    ctx=await boot.boot('WeChatAgent compatibility resume',configFile,[],undefined,pathToFileURL(path.join(source,'resources/app.asar/dsh/package.json')).href);
+    ctx=await boot.boot('WeChatAgent compatibility resume',configFile,[],undefined,loaderBase);
     ctx.llm.registerAdapter(['offline-test'],new Adapter());
     await rpc('/followup',{...identity,message:'重载运行时后的续聊测试'});
     session=(await rpc('/sessions')).sessions[0];assert.equal(session.sessionId,configured.sessionId);assert.equal(session.initializations,2);
@@ -177,7 +208,7 @@ const { pathToFileURL } = require('node:url');
     assert.equal(crypto.createHash('sha256').update(fs.readFileSync(damagedLog)).digest('hex'),damagedHash);
     await rpc('/followup',{...damagedIdentity,message:'替代会话正常续聊，只输出 SILENT。'});
     await ctx.fiber.dispose();ctx=undefined;
-    ctx=await boot.boot('WeChatAgent recovered history resume',configFile,[],undefined,pathToFileURL(path.join(source,'resources/app.asar/dsh/package.json')).href);
+    ctx=await boot.boot('WeChatAgent recovered history resume',configFile,[],undefined,loaderBase);
     ctx.llm.registerAdapter(['offline-test'],new Adapter());
     const continued=await rpc('/followup',{...damagedIdentity,message:'替代会话再次重启后继续，只输出 SILENT。'});
     assert.equal(continued.sessionId,recoveredSession.sessionId);
@@ -203,7 +234,7 @@ const { pathToFileURL } = require('node:url');
     await rpc('/followup',{...workspaceIdentity,message:'请承接刚才保存的聊天事实，只回复 SILENT。'});
     assert(JSON.stringify(calls.at(-1).messages).includes('workspace-42'));
     await ctx.fiber.dispose();ctx=undefined;
-    ctx=await boot.boot('WeChatAgent workspace resume',configFile,[],undefined,pathToFileURL(path.join(source,'resources/app.asar/dsh/package.json')).href);
+    ctx=await boot.boot('WeChatAgent workspace resume',configFile,[],undefined,loaderBase);
     ctx.llm.registerAdapter(['offline-test'],new Adapter());
     const workspaceResumed=await rpc('/followup',{...workspaceIdentity,message:'移动后的会话重启恢复验收，只回复 SILENT。'});
     assert.equal(workspaceResumed.sessionId,workspaceMoved.sessionId);
@@ -226,7 +257,7 @@ const { pathToFileURL } = require('node:url');
     assert.equal(historyAgent.session.snapshotEvents().filter(e=>e.data.source?.socialMemorySeed).length,1);
     const {HistoryStore}=await import(pathToFileURL(path.join(plugin,'history-store.mjs')).href);const historyStore=new HistoryStore(fixture);
     assert(historyStore.search(historyKey,'桂花面').length);assert(historyStore.checkpoint(historyKey));assert.equal(historyStore.db.prepare('SELECT count(*) n FROM native_events WHERE session=?').get(historyFirst.sessionId).n,oldHistoryEvents.length);historyStore.close();
-    await ctx.fiber.dispose();ctx=undefined;ctx=await boot.boot('Bounded history restart',configFile,[],undefined,pathToFileURL(path.join(source,'resources/app.asar/dsh/package.json')).href);ctx.llm.registerAdapter(['offline-test'],new Adapter());
+    await ctx.fiber.dispose();ctx=undefined;ctx=await boot.boot('Bounded history restart',configFile,[],undefined,loaderBase);ctx.llm.registerAdapter(['offline-test'],new Adapter());
     assert.equal((await rpc('/followup',{...historyIdentity,message:'跨代重启恢复，只输出 SILENT。'})).sessionId,historyNext.sessionId);
     // A stable visible Session with a freshly bounded request on every turn.
     const windowConfig={wechat:{whitelist:{private:['987'],groups:[]},history:{enabled:true,mode:'window',recentMessages:4,recentChars:2000,maxSessionTurns:4,maxSessionEvents:100,maxContextTokens:8000}}};
@@ -248,7 +279,10 @@ const { pathToFileURL } = require('node:url');
       const schema=JSON.stringify(call.tools);if(stableToolSchema)assert.equal(schema,stableToolSchema);stableToolSchema=schema;
       const input=call.messages.find(message=>message.source?.socialInputWindow),source=input.source.socialInputWindow;
       assert.equal(source.prefixPlacement,'native-system');
-      const prefix=call.messages[0].content.map(block=>block.text??'').join('');assert.equal(call.messages[0].role,'system');assert(prefix.includes('WeChatAgent 当前人格与规则：'));assert(!input.content[0].text.includes('WeChatAgent 当前人格与规则：'));
+      const prefix=call.messages.filter(message=>message.role==='system')
+        .map(message=>message.content.map(block=>block.text??'').join(''))
+        .findLast(text=>text.includes('WeChatAgent 当前人格与规则：'));
+      assert(prefix);assert(!input.content[0].text.includes('WeChatAgent 当前人格与规则：'));
       if(fixedPrefix)assert.equal(prefix,fixedPrefix);fixedPrefix=prefix;
       const lastUser=call.messages.findLast(message=>message.role==='user');assert(JSON.stringify(lastUser).includes('本机发送要求：最终输出 RESPOND: 正文 或 SILENT'));
     }
@@ -276,7 +310,7 @@ const { pathToFileURL } = require('node:url');
     const displayPages=visibleAgent.session.snapshotEvents().filter(e=>e.data.source?.socialDisplayOnly).length;
     const cachedWindow='a'.repeat(64);await rpc('/followup',{...historyIdentity,message:'WINDOW_CACHED 只输出 SILENT。',batchId:cachedWindow});const beforeWindowCache=calls.length;
     assert.equal((await rpc('/followup',{...historyIdentity,message:'WINDOW_CACHED 只输出 SILENT。',batchId:cachedWindow})).cached,true);assert.equal(calls.length,beforeWindowCache);
-    await ctx.fiber.dispose();ctx=undefined;ctx=await boot.boot('Window history restart',configFile,[],undefined,pathToFileURL(path.join(source,'resources/app.asar/dsh/package.json')).href);ctx.llm.registerAdapter(['offline-test'],new Adapter());
+    await ctx.fiber.dispose();ctx=undefined;ctx=await boot.boot('Window history restart',configFile,[],undefined,loaderBase);ctx.llm.registerAdapter(['offline-test'],new Adapter());
     assert.equal((await rpc('/followup',{...historyIdentity,message:'WINDOW_RESTART 只输出 SILENT。'})).sessionId,visibleId);
     const restartedWindow=ctx.agents.get(visibleId).session;assert.equal(restartedWindow.snapshotEvents().filter(e=>e.data.source?.socialDisplayOnly).length,displayPages);assert(!JSON.stringify(calls.at(-1).messages).includes('DISPLAY_ONLY_SECRET'));
     assert(restartedWindow.snapshotEvents().some(e=>e.surfaceOp==='append'&&JSON.stringify(e.data).includes('WINDOW_ROUND_0')));
@@ -297,7 +331,7 @@ const { pathToFileURL } = require('node:url');
     }
     assert(appendReuses>0);assert(appendRotations>0);
     const lastAppend=calls.at(-1).messages.find(m=>m.source?.socialInputWindow).content[0].text;
-    await ctx.fiber.dispose();ctx=undefined;ctx=await boot.boot('Append window restart',configFile,[],undefined,pathToFileURL(path.join(source,'resources/app.asar/dsh/package.json')).href);ctx.llm.registerAdapter(['offline-test'],new Adapter());
+    await ctx.fiber.dispose();ctx=undefined;ctx=await boot.boot('Append window restart',configFile,[],undefined,loaderBase);ctx.llm.registerAdapter(['offline-test'],new Adapter());
     await rpc('/followup',{...historyIdentity,message:'APPEND_RESTART 只输出 SILENT。'});
     const resumedAppend=calls.at(-1).messages.find(m=>m.source?.socialInputWindow);assert.equal(resumedAppend.content[0].text,lastAppend);assert(resumedAppend.source.socialInputWindow.reused);
     const appendStatus=(await rpc('/sessions')).sessions.find(s=>s.sessionId===visibleId).history.request;assert.equal(appendStatus.strategy,'bounded-append-v1');assert(appendStatus.reused);
@@ -327,7 +361,7 @@ const { pathToFileURL } = require('node:url');
     const roleFile=path.join(fixture,'state/bridge-config.json'),roleConfig=JSON.parse(fs.readFileSync(roleFile,'utf8'));
     roleConfig.roles[alternateKey]={name:'独立前缀',persona:alternatePersona};fs.writeFileSync(roleFile,JSON.stringify(roleConfig));
     await rpc('/followup',{conversationKey:alternateKey,personaName:'独立前缀',persona:alternatePersona,message:'独立系统前缀验收'});
-    const alternateSystem=calls.at(-1).messages[0].content.map(b=>b.text??'').join('');assert(alternateSystem.includes(alternatePersona));assert(!alternateSystem.includes('WeChatAgent 当前人格与规则：\n'+historyIdentity.persona));
+    const alternateSystem=calls.at(-1).messages.filter(m=>m.role==='system').flatMap(m=>m.content.map(b=>b.text??'')).join('');assert(alternateSystem.includes(alternatePersona));assert(!alternateSystem.includes('WeChatAgent 当前人格与规则：\n'+historyIdentity.persona));
     await rpc('/followup',{...historyIdentity,message:'原聊天的系统前缀继续'});assert(!JSON.stringify(calls.at(-1).messages).includes(alternatePersona));
     console.log(JSON.stringify({nativeSystemPrefix:true,personaAbsentFromDynamicWindow:true,nativePrefixScopeIsolation:true,literalPersonaPreserved:true}));
     {
@@ -366,8 +400,8 @@ const { pathToFileURL } = require('node:url');
       assert(ctx.agents.get(first.sessionId).session.snapshotEvents().some(e=>e.data.source?.socialDisplayOnly&&JSON.stringify(e.data).includes('COLD_ARCHIVE_OLD_')));
       console.log(JSON.stringify({coldWakeIndependentNoHistory:true,coldWakeImagePreserved:true,coldWakeNoClassifierCalls:true,coldWakeActiveWindowRestored:true,coldWakeHistoryToolLoop:true,coldWakeVisibleArchivePreserved:true}));
     }
-    const result={dshVersion:actualVersion,realRuntime:true,coldWakeIndependentNoHistory:true,coldWakeHistoryToolLoop:true,coldWakeActiveWindowRestored:true,freshPrefetchAfterStableWindow:true,prefetchImagePreserved:true,continuousTranscript:true,perTurnRecentWindow:true,displayOnlyExcludedFromInput:true,oldSummaryNotInInput:true,historyLookupActualToolLoop:true,toolResultsTurnScoped:true,formatRepairRetainsCurrentInteraction:true,windowStableBeyondThreshold:true,windowPersistedResume:true,boundedSessionRotation:true,boundedSummaryCheckpoint:true,boundedRecentRaw:true,boundedRestartResume:true,boundedOriginalPreserved:true,boundedCacheNoExtraCall:true,model:'offline fixture adapter',workspaceCreation:true,workspaceHistoryMove:true,workspaceMoveNoModelCall:true,workspaceMovePersistedResume:true,workspaceOriginalArchived:true,sessionCreation:true,followup:true,persistedResume:true,emptySessionExtensionAdmission:true,extensionSessionPersistedResume:true,missingHeadAutoRecovery:true,damagedHistoryPreserved:true,imageAttachment:true,imageOffload:true,nativeCompaction:true,emptyTools:true,lateScopedToolIsolation:true,deferredOnlyFailureReproduced:true,legacyToolHistoryRecovered:true,codingToolsUnaffected:true,peerCompatibility:true,wechatMessagesSent:0};
-    fs.writeFileSync(path.join(project,'state/dsh-020-runtime-verification.json'),JSON.stringify(result,null,2));
+    const result={dshVersion:actualVersion,realRuntime:true,coldWakeIndependentNoHistory:true,coldWakeHistoryToolLoop:true,coldWakeActiveWindowRestored:true,freshPrefetchAfterStableWindow:true,prefetchImagePreserved:true,continuousTranscript:true,perTurnRecentWindow:true,displayOnlyExcludedFromInput:true,oldSummaryNotInInput:true,historyLookupActualToolLoop:true,toolResultsTurnScoped:true,formatRepairRetainsCurrentInteraction:true,windowStableBeyondThreshold:true,windowPersistedResume:true,boundedSessionRotation:true,boundedSummaryCheckpoint:true,boundedRecentRaw:true,boundedRestartResume:true,boundedOriginalPreserved:true,boundedCacheNoExtraCall:true,model:'offline fixture adapter',workspaceCreation:true,workspaceHistoryMove:true,workspaceMoveNoModelCall:true,workspaceMovePersistedResume:true,workspaceOriginalArchived:true,sessionCreation:true,followup:true,persistedResume:true,emptySessionExtensionAdmission:true,extensionSessionPersistedResume:true,missingHeadAutoRecovery:true,damagedHistoryPreserved:true,imageAttachment:true,imageOffload:true,nativeCompaction:true,emptyTools:true,lateScopedToolIsolation:true,deferredOnlyFailureReproduced:!nativeToolRegistry,legacyToolHistoryRecovered:true,codingToolsUnaffected:true,peerCompatibility:true,wechatMessagesSent:0};
+    fs.writeFileSync(path.join(fixture,'runtime-verification.json'),JSON.stringify(result,null,2));
     console.log(JSON.stringify(result));
   } finally {
     if(ctx)await ctx.fiber.dispose();

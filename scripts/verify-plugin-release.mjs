@@ -70,10 +70,11 @@ if(assetRecords.find(item=>item.path===sourceReport.asset.path).sha256!==sourceR
 const liveAcceptance=bundledWechatVersion==='4.2.0.12'?JSON.parse(fs.readFileSync(path.join(root,'release-profile.json'),'utf8')).verification?.wechat42012:null;
 if(bundledWechatVersion==='4.2.0.12'&&(!liveAcceptance?.coldStart||!liveAcceptance?.textReceipt||!liveAcceptance?.imageReceipt||!liveAcceptance?.stickerReceipt||!liveAcceptance?.animatedSticker||liveAcceptance.nativeSha256!==vendorReports[0].nativeSha256))throw Error('RELEASE_RUNTIME_ACCEPTANCE_MISMATCH');
 if(vendorReports[0].nativeVoiceSend&&(liveAcceptance?.voiceReceipt!==true||liveAcceptance.loaderSha256!==vendorReports[0].loaderSha256))throw Error('RELEASE_VOICE_ACCEPTANCE_MISMATCH');
+const testedLiveForRelease=!!liveAcceptance&&!liveAcceptance.inheritedFrom;
 const report={version,packageVersion,ok:true,...templateReports[0],checkedAt:new Date().toISOString(),pluginHost:sourceAudit.contract,
   sourcePrivacy:{candidateFiles:privacy.candidateFiles,findings:privacy.findings},templateFilesVerified:templateReports,bundledWechat:vendorReports[0],
   sourceFiles:sourceReport.sourceFiles,assets:assetRecords,regression:JSON.parse(fs.readFileSync(path.join(root,'release-profile.json'),'utf8')).verification?.publicRegression??null,builtinPlugins,pluginAutoInstalled:builtinPlugins.length>0,pluginAutoEnabled:false,foregroundInputRuntime:true,
-  servicesRestarted:liveAcceptance?.servicesRestarted===true,realWeChatStarted:!!liveAcceptance,actualUserDataUsed:!!liveAcceptance,liveAcceptance,publication:'local-build-only',
+  servicesRestarted:liveAcceptance?.servicesRestarted===true,realWeChatStarted:testedLiveForRelease,actualUserDataUsed:testedLiveForRelease,liveAcceptance,publication:'local-build-only',
   validationLimits:[
     'Packaged-file, host-contract, source-file-set and artifact-hash verification. Second-device installation, group mentions, long-running stability and live ASR were not tested.',
     ...(vendorReports[0].nativeVoiceSend?['The bundled Hook was tested after a cold start. Filehelper text, image, animated GIF and native voice receipts were verified against the same DLL.']:[]),

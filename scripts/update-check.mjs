@@ -2,8 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 export const UPDATE_REPOSITORY='sourcepro5/WeChatAgent';
 const releaseRoot='https://github.com/'+UPDATE_REPOSITORY+'/releases/';
-const version=value=>{const match=/^(?:v)?(\d+)\.(\d+)\.(\d+)(-fix|\+)?$/.exec(String(value??''));return match?{parts:match.slice(1,4).map(Number),revision:match[4]==='+'?2:match[4]==='-fix'?1:0,label:match.slice(1,4).join('.')+(match[4]??'')}:null;};
-// Public labels are ordered: base < -fix < +, before the next numeric release.
+function version(value) {
+  const match=/^v?(\d+)\.(\d+)\.(\d+)(?:\.([1-9]\d{0,4})|(-fix|\+))?$/.exec(String(value??''));
+  if(!match || Number(match[4])>65535)return null;
+  const [,major,minor,patch,build,suffix]=match;
+  const base=[major,minor,patch];
+  return {parts:base.map(Number),revision:build?Number(build):suffix==='+'?2:suffix==='-fix'?1:0,
+    label:base.join('.')+(build?'.'+build:suffix??'')};
+}
+// Compare build revisions after the three version components. Legacy -fix and + map to revisions 1 and 2.
 export function compareVersions(a,b){const left=version(a),right=version(b);if(!left||!right)throw Error('INVALID_VERSION');for(let i=0;i<3;i++)if(left.parts[i]!==right.parts[i])return left.parts[i]>right.parts[i]?1:-1;return left.revision-right.revision;}
 function metadata(root){for(const file of ['deployment.json','package.json'])try{const data=JSON.parse(fs.readFileSync(path.join(root,file),'utf8')),publicVersion=version(data.releaseVersion??data.version);if(publicVersion)return {...data,version:publicVersion.label};}catch{}return {version:'0.3.6'};}
 function sameDownloadUrl(actual,expected){try{const a=new URL(actual),b=new URL(expected);return a.origin===b.origin&&!a.username&&!a.password&&!a.search&&!a.hash&&decodeURIComponent(a.pathname)===decodeURIComponent(b.pathname);}catch{return false;}}
