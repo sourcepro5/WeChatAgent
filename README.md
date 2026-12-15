@@ -17,7 +17,7 @@
 WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 DeepSeek Harness（DSH），还能通过微信交办已授权的任务。
 有问题可以添加Q群：550582874
 
-**[下载 Windows 安装器](https://github.com/sourcepro5/WeChatAgent/releases/tag/v0.4.6)** · [快速开始](#快速开始) · [语音设置](#语音设置) · [插件下载](#插件安装) · [使用教程](#使用教程) · [发布说明](RELEASE_NOTES.md)
+**[下载 Windows 安装器](https://github.com/sourcepro5/WeChatAgent/releases/tag/v0.4.6.1)** · [快速开始](#快速开始) · [语音设置](#语音设置) · [插件下载](#插件安装) · [使用教程](#使用教程) · [发布说明](RELEASE_NOTES.md)
 
 
 ## 能做什么
@@ -43,7 +43,7 @@ WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 Deep
 当前兼容版本和安装范围见
 [安装说明](docs/INSTALLER_RELEASE.md)。
 
-**0.4.6 全新安装使用微信 4.2.0.12 x64。** 升级保留已有客户端选择、账号和数据，可在连接设置中切换微信。
+**0.4.6.1 全新安装使用微信 4.2.0.12 x64。** 升级保留已有客户端选择、账号和数据，可在连接设置中切换微信。
 
 - **原生发送（Hook）**是默认方式。4.2.0.12 已在文件传输助手验收文字、普通图片、原生动画表情和语音气泡的服务器回执。普通图片验收覆盖底层发送 API。4.2 Hook 暂未支持常规文件或引用发送，群聊真实 @ 尚未实发验收。[4.2 适配范围](docs/WECHAT_4_2_0_12.md)
 - **前台模拟输入（实验）**可在“设置 → 连接设置 → 微信发送方式”切换。安装器已内置运行依赖，使用未加载 Hook 的微信发送文字与普通文件。实验性前台录音需要微信 4.2.0.12 和 VB-CABLE，可回复文件传输助手和已获语音识别插件授权的私聊好友。[前台模式设置](docs/FOREGROUND_INPUT.md)
@@ -54,7 +54,7 @@ WeChatAgent 支持好友和群聊的人格对话与独立上下文。连接 Deep
 
 ### 1. 下载并安装
 
-从 [0.4.6 Release](https://github.com/sourcepro5/WeChatAgent/releases/tag/v0.4.6) 下载 `WeChatAgent-Setup-0.4.6-x64.exe`。同页可下载源码包、插件 ZIP 和 SHA-256 校验清单。
+从 [0.4.6.1 Release](https://github.com/sourcepro5/WeChatAgent/releases/tag/v0.4.6.1) 下载 `WeChatAgent-Setup-0.4.6.1-x64.exe`。同页可下载源码包、插件 ZIP 和 SHA-256 校验清单。
 
 运行安装器，选择安装根目录：
 
@@ -141,7 +141,7 @@ Windows 安装器预置语音识别 API 1.6.0 和语音对话 API 1.7.1，两者
 
 ## 插件安装
 
-语音识别 API 1.6.0 和语音对话 API 1.7.1 随 0.4.6 安装器预置，可在「能力 → 能力目录」直接配置，默认关闭。
+语音识别 API 1.6.0 和语音对话 API 1.7.1 随 0.4.6.1 安装器预置，可在「能力 → 能力目录」直接配置，默认关闭。
 
 ### 下载插件包
 
@@ -203,7 +203,7 @@ WeChatAgent 插件与 DSH 插件分别管理，安装包不通用。
 
 ### 更新 DSH 后为什么不回复了？
 
-DSH 0.2.2 调整了工具附加流程，WeChatAgent 0.4.2 及更早版本可能在对话开始时报 `turn_error`。升级到 0.4.6 后，准备连接配置，从托盘完整退出并重开 DSH，再启动 WeChatAgent 服务。
+DSH 0.2.2 调整了工具附加流程，WeChatAgent 0.4.2 及更早版本可能在对话开始时报 `turn_error`。升级到 0.4.6.1 后，准备连接配置，从托盘完整退出并重开 DSH，再启动 WeChatAgent 服务。
 
 ### 切换微信程序时提示版本不匹配？
 

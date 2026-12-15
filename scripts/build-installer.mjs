@@ -187,7 +187,19 @@ require('app-builder-lib/out/targets/nsis/nsisUtil').nsisTemplatesDir = customNs
 process.env.ELECTRON_BUILDER_CACHE = path.join(root, 'state', 'installer-cache', 'electron-builder');
 process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
 process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL ??= '1';
-await build({ targets:Platform.WINDOWS.createTarget('nsis', Arch.x64), config: {
+await build({
+  targets:Platform.WINDOWS.createTarget('nsis', Arch.x64),
+  effectiveOptionComputed: ([defines, commands]) => {
+    // npm needs a three-part SemVer; use the numeric public release in NSIS.
+    if (buildVersion === version && packageVersion !== version) {
+      defines.VERSION = version;
+      commands.VIProductVersion = buildVersion;
+      commands.VIAddVersionKey = commands.VIAddVersionKey.map(key =>
+        key.replace(/ ProductVersion "[^"]+"$/, ' ProductVersion "'+version+'"'));
+    }
+    return false;
+  },
+  config: {
   appId:'local.wechatagent.desktop', productName:'WeChatAgent', artifactName:'WeChatAgent-Setup-'+version+'-${arch}.${ext}',
   buildVersion,
   directories:{app:appDir, output:path.join(root,'release','installer'), buildResources:appDir},

@@ -12,6 +12,13 @@ export function releaseIdentity(pkg){
     const numeric=version.slice(0,-4);
     if(!base.test(numeric)||packageVersion!==version)throw Error('RELEASE_VERSION_ALIAS_INVALID');
     buildVersion=numeric+'.1';
-  }else if(!base.test(version)||packageVersion!==version)throw Error('RELEASE_VERSION_INVALID');
+  }else{
+    const revision=/^(.+)\.([1-9]\d{0,4})$/.exec(version);
+    if(revision&&base.test(revision[1])){
+      const [,numeric,build]=revision;
+      if(Number(build)>65535||packageVersion!==numeric+'+rev.'+build)throw Error('RELEASE_VERSION_ALIAS_INVALID');
+      buildVersion=version;
+    }else if(!base.test(version)||packageVersion!==version)throw Error('RELEASE_VERSION_INVALID');
+  }
   return {version,packageVersion,buildVersion,tag:'v'+version};
 }

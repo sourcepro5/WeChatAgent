@@ -124,19 +124,28 @@ export function fixedWindowPrefix(profile){
   return ['WeChatAgent 当前人格与规则：',profile.persona,profile.instructions,readOnlySource].filter(Boolean).join('\n');
 }
 
-// DSH may append a new system snapshot in history rather than replace its
-// protected head. Only the latest nonempty system snapshot is authoritative;
-// an old matching head or a quoted user message cannot validate a stale tail.
+const WINDOW_PREFIX_SECTION = 'wechatagent:fixed-window-prefix';
+
+// DSH 0.3 appends changes to individual sections. The legacy format provides
+// whole snapshots instead, so only its latest nonempty system message applies.
 export function inspectWindowSystemPrefix(messages,profile){
-  let text='',index=-1;
-  for(let i=messages.length-1;i>=0;i--){
-    if(messages[i]?.role!=='system')continue;
-    const content=messages[i].content;
-    const candidate=Array.isArray(content)?content.filter(block=>block?.type==='text').map(block=>String(block.text??'')).join(''):'';
-    if(candidate.trim()){text=candidate;index=i;break;}
-  }
   const expected=fixedWindowPrefix(profile);
-  return {text,index,matches:index>=0&&text.includes(expected),expectedDigest:digest(expected),actualDigest:digest(text)};
+  let text='',index=-1,matches=false;
+  for(let i=messages.length-1;i>=0;i--){
+    const message=messages[i];
+    if(message?.role!=='system')continue;
+    const {content,source}=message;
+    if(source?.kind==='system-prompt'&&Array.isArray(source.sections)){
+      const section=source.sections.find(item=>item.name===WINDOW_PREFIX_SECTION);
+      if(!section&&!source.reset)continue;
+      const block=section?.state==='active'?content?.[section.contentIndex]:undefined;
+      text=block?.type==='text'?block.text:'';
+      index=i;matches=text===expected;break;
+    }
+    const candidate=Array.isArray(content)?content.filter(block=>block?.type==='text').map(block=>String(block.text??'')).join(''):'';
+    if(candidate.trim()){text=candidate;index=i;matches=text.includes(expected);break;}
+  }
+  return {text,index,matches,expectedDigest:digest(expected),actualDigest:digest(text)};
 }
 
 // Register through the agent's scoped service. DSH renders this section into
@@ -144,7 +153,7 @@ export function inspectWindowSystemPrefix(messages,profile){
 export function bindWindowSystemPrefix(agentCtx,profileFor){
   const system=agentCtx.systemPrompt;
   if(!system?.section||!system.getSectionOrder)throw Error('HISTORY_NATIVE_PREFIX_UNAVAILABLE');
-  return system.section({name:'wechatagent:fixed-window-prefix',order:system.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX')+1,
+  return system.section({name:WINDOW_PREFIX_SECTION,order:system.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX')+1,
     interpolate:false,text:()=>{const profile=profileFor();return profile?fixedWindowPrefix(profile):'';}});
 }
 
@@ -197,8 +206,28 @@ export function resetWindow(session,profile,window,makeMessage){
   const message=windowMessage(profile,window,makeMessage);
   if(!nodes.length)return message; // Native driver must commit its protected system head first.
   if(events.get(nodes[0])?.type!=='system/message')throw Error('HISTORY_WINDOW_SYSTEM_HEAD_INVALID');
-  const targets=nodes.slice(1);
-  if(targets.length)session.append('user/message',message,{surfaceOp:{op:'replace',startSeq:targets[0],endSeq:targets.at(-1)},sourceEventSeqs:targets});
+  const replace=(targets,replacement)=>session.append('user/message',replacement,
+    {surfaceOp:{op:'replace',startSeq:targets[0],endSeq:targets.at(-1)},sourceEventSeqs:targets});
+  const tail=nodes.slice(1);
+  // Section updates are committed independently on DSH 0.3. Keep them on
+  // the active surface and replace the old conversation runs between them.
+  const hasSectionUpdates=tail.some(seq=>{
+    const event=events.get(seq),meta=source(event??{});
+    return event?.type==='system/message'&&meta.kind==='system-prompt'&&Array.isArray(meta.sections);
+  });
+  let targets=[];
+  for(const seq of tail){
+    if(!hasSectionUpdates||events.get(seq)?.type!=='system/message'){
+      targets.push(seq);
+      continue;
+    }
+    if(targets.length&&!(targets.length===1&&source(events.get(targets[0])).socialWindowGap)){
+      replace(targets,makeMessage({content:[{type:'text',text:'此处的旧聊天内容已归档。'}],
+        source:{kind:'wechat-social-bridge',form:'relay',socialWindowGap:true}}));
+    }
+    targets=[];
+  }
+  if(targets.length)replace(targets,message);
   else session.append('user/message',message,{surfaceOp:'append'});
   return null;
 }

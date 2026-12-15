@@ -64,3 +64,17 @@ test('plus release downloads still require the exact repository path without cre
   assert.equal((await fixture(t,{version:'0.4.1'},[data]).checker.check()).status,'up_to_date');
  }
 });
+
+test('a four-part repair release is offered at its exact official download URL', async t=>{
+  const version='0.4.6.1';
+  const next=await fixture(t,{version:'0.4.6'},[release(version)]).checker.check();
+  assert.equal(next.status,'available');
+  assert.equal(next.downloadUrl,prefix+'v0.4.6.1/WeChatAgent-Setup-0.4.6.1-x64.exe');
+  const local={version:'0.4.6+rev.1',releaseVersion:version};
+  const older=await fixture(t,local,[release('0.4.6')]).checker.check();
+  assert.equal(older.currentVersion,version);
+  assert.equal(older.status,'up_to_date');
+  assert(compareVersions('0.4.6.10','0.4.6.2')>0);
+  assert(compareVersions('0.4.7','0.4.6.10')>0);
+  assert.equal(compareVersions('0.4.6-fix','0.4.6.1'),0);
+});
