@@ -143,9 +143,12 @@ export function setup(api) {
 | await ctx.history.recent({limit:20}) | `history_read`，当前聊天最近 1–100 条已收录文字记录。 |
 | await ctx.fetch(url,{maxChars:12000,timeoutMs:6000}) | `web_fetch`，公开 HTTP(S) GET，返回标准 Response。 |
 | await ctx.reply(text) | `reply`，申请本轮回复，返回 `{queued:true}`，不是即时送达回执。 |
+| await ctx.replyImage({mimeType,base64}) | `reply`，校验 PNG/JPEG/WebP（单张≤4 MiB，base64 需规范编码）后经本机适配器 `POST /plugin-image`、原生 `/SendImgMsg` 提交到当前聊天；返回 `{state:'accepted',accepted:true,confirmed:false,id}`，`accepted` 不是数据库送达回执。每轮最多 2 张；动作、每日计划和只读钩子中拒绝。需配套图片桥接的宿主与原生 `nativeImageSend` 接口。 |
 | await ctx.audio.read(id,{format:'wav'}) | `audio_read` + `voice-input-v1`；仅限宿主为本次语音动作绑定的 id，返回有界音频 `{id,b64,mime,filename,sampleRate,durationSeconds}`。format 可为 wav 或 silk；钩子不可调用。 |
 
 存储键只允许 1–64 个英文字母、数字、`_`、`-`；值必须可 JSON 序列化。同一账号下每插件总存储上限 256 KiB。账号、插件、聊天、发送者不能通过参数改成其他目标。
+
+`ctx.replyImage` 是 2026-12 新增的宿主图片回复能力（API v2 / `wechatagent-plugin-v2.7`，沿用 `reply` 权限）。旧宿主没有该方法，插件应检测并明确说明；图片发送校验聊天范围与目标映射，提交结果不确定时不会自动重试，调用方不得把 `accepted` 描述为已确认送达。
 
 历史只包含 `{id,text,senderId,senderName,timestamp,outgoing}`，不提供数据库密钥、原始路径或附件字节。未收录的旧消息不会自动补抓；每条文字最多 12,000 字符，整批最多 48 KiB，优先返回最新的记录。
 

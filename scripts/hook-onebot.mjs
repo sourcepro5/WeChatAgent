@@ -93,7 +93,7 @@ export class HookOneBot {
     this.activeActions = 0;this.fileWorker=new FileDeliveryWorker(this,{log:line=>console.log(new Date().toISOString(),line)});
     this.status = { backend: 'wechat-hook', project:'WeChatAgent',component:'adapter',statusVersion:1,pid:process.pid,projectRoot:path.resolve(directory),ready:false,ob_connected: false, reader_connected: false,
       hook_connected: false, hook_account_verified: false, received: 0, confirmed_sends: 0,
-      failed_sends: 0, last_error: '', version: '', native_voice_send: false };
+      failed_sends: 0, last_error: '', version: '', native_voice_send: false, native_image_send: false, native_mention_send: false };
     this.reload();
   }
   reload() {
@@ -192,6 +192,8 @@ export class HookOneBot {
     this.status.hook_connected = false; this.status.hook_account_verified = false;
     this.status.native_voice_send = false;
     this.status.native_quote_send = false;
+    this.status.native_image_send = false;
+    this.status.native_mention_send = false;
     this.startupStage='reader-status';
     const reader = await this.reader('/api/v1/reader/status').catch(error=>{throw healthError(error,'READER','reader-status',this.api.reader_base_url);});
     if (!reader || reader.backend !== 'weflow-cli-nt' || !reader.ownWxid || !reader.accountDirectory) fail('READER_ACCOUNT_METADATA_REQUIRED');
@@ -217,6 +219,7 @@ export class HookOneBot {
     const native = await this.native('/WeChatAgent/health').catch(error=>{throw healthError(error,'HOOK','hook-health',this.hook.baseUrl);});
     if(!native || typeof native!=='object')fail('HOOK_HEALTH_INVALID_RESPONSE');
     this.status.native_sticker_send = native.nativeStickerSend===true;this.status.native_file_send=native.nativeFileSend===true;this.status.fileTransfer='durable-outbox-v1';
+    this.status.native_image_send=native.nativeImageSend===true;this.status.native_mention_send=native.nativeMentionSend===true;
     this.status.hook_connected = true; this.status.version = native.version ?? '';
     const accountProblem=hookAccountProblem(native,reader.accountDirectory,this.hook.expectedVersion);
     if(accountProblem)fail(accountProblem);
@@ -551,6 +554,85 @@ export class HookOneBot {
       throw new AdapterError('STICKER_DELIVERY_UNCONFIRMED',{attempted:true,delivery_id:deliveryId??''});
     }finally{this.targetsSending.delete(key);}
   }
+  async handlePluginImage(req,res){
+    const respond=(status,body)=>{if(!res.destroyed){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(body));}};
+    if(req.headers.origin)return respond(403,{ok:false,code:'PLUGIN_IMAGE_DENIED'});
+    const limit=Math.ceil(4*1024*1024/3)*4+4096;
+    let size=0,raw='';
+    try{
+      for await(const chunk of req){
+        size+=chunk.length;
+        if(size>limit){req.resume();return respond(413,{ok:false,code:'PLUGIN_IMAGE_TOO_LARGE'});}
+        raw+=chunk.toString('utf8');
+      }
+      const body=JSON.parse(raw);
+      const result=await this.sendPluginImage(body);
+      respond(200,{ok:true,...result});
+    }catch(error){
+      const code=error instanceof AdapterError&&/^[A-Z][A-Z0-9_]{2,79}$/.test(error.message)?error.message:'PLUGIN_IMAGE_SEND_FAILED';
+      const status=code==='PLUGIN_IMAGE_INVALID'?400:['PLUGIN_IMAGE_DENIED','PLUGIN_IMAGE_CONVERSATION_NOT_ALLOWED'].includes(code)?403:code==='PLUGIN_IMAGE_TOO_LARGE'?413:code==='PLUGIN_IMAGE_BUSY'?409:code==='PLUGIN_IMAGE_UNCONFIRMED'?503:code==='PLUGIN_IMAGE_NATIVE_UNAVAILABLE'?503:502;
+      if(code==='PLUGIN_IMAGE_SEND_FAILED')this.status.last_error=code;
+      respond(status,{ok:false,code});
+    }
+  }
+  async sendPluginImage(body){
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(key=>!['conversationKey','image'].includes(key)))fail('PLUGIN_IMAGE_INVALID');
+    const match=/^wechat:(group|private):([1-9]\d{0,15})$/.exec(body.conversationKey??'');
+    if(!match)fail('PLUGIN_IMAGE_INVALID');
+    const kind=match[1],target=match[2],key=`${kind}:${target}`,image=body.image;
+    this.reload();
+    if(!this.allowed(kind,target))fail('PLUGIN_IMAGE_CONVERSATION_NOT_ALLOWED');
+    if(this.senderBackend===INPUT_BACKEND)fail('PLUGIN_IMAGE_NATIVE_UNAVAILABLE');
+    if(!image||typeof image!=='object'||Array.isArray(image)||Object.keys(image).some(name=>!['mimeType','base64'].includes(name)))fail('PLUGIN_IMAGE_INVALID');
+    const formats={'image/png':['.png',bytes=>bytes.length>=8&&bytes[0]===0x89&&bytes[1]===0x50&&bytes[2]===0x4e&&bytes[3]===0x47&&bytes[4]===0x0d&&bytes[5]===0x0a&&bytes[6]===0x1a&&bytes[7]===0x0a],
+      'image/jpeg':['.jpg',bytes=>bytes.length>=3&&bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff],
+      'image/webp':['.webp',bytes=>bytes.length>=12&&bytes.subarray(0,4).toString('ascii')==='RIFF'&&bytes.subarray(8,12).toString('ascii')==='WEBP']};
+    const format=Object.hasOwn(formats,image.mimeType??'')?formats[image.mimeType]:null;
+    if(!format||typeof image.base64!=='string'||!image.base64||image.base64.length>Math.ceil(4*1024*1024/3)*4||!/^[A-Za-z0-9+/]+={0,2}$/.test(image.base64)||image.base64.length%4!==0)fail('PLUGIN_IMAGE_INVALID');
+    const bytes=Buffer.from(image.base64,'base64');
+    if(bytes.length>4*1024*1024)fail('PLUGIN_IMAGE_TOO_LARGE');
+    if(bytes.length<1||bytes.toString('base64')!==image.base64||!format[1](bytes))fail('PLUGIN_IMAGE_INVALID');
+    if(this.targetsSending.has(key)||this.targetsSending.size>=(this.hook.maxConcurrentSends??4))fail('PLUGIN_IMAGE_BUSY');
+    this.targetsSending.add(key);
+    let staged=null;
+    try{
+      const identity=await this.checkNative();
+      if(this.senderBackend!=='wechat-hook'||this.status.native_image_send!==true)fail('PLUGIN_IMAGE_NATIVE_UNAVAILABLE');
+      const wxid=await this.resolveTarget(kind,target);
+      this.reload();
+      if(!this.allowed(kind,target))fail('PLUGIN_IMAGE_CONVERSATION_NOT_ALLOWED');
+      const imageRoot=path.join(this.directory,'state','hook','outgoing-images');
+      fs.mkdirSync(imageRoot,{recursive:true});
+      const id=crypto.randomUUID();
+      staged=path.join(imageRoot,`plugin-${id}${format[0]}`);
+      fs.writeFileSync(staged,bytes,{flag:'wx',mode:0o600});
+      let accepted;
+      try{accepted=await this.native('/SendImgMsg',{wxidorgid:wxid,path:staged},identity.account);}
+      catch(error){
+        const message=error instanceof AdapterError?error.message:'';
+        if(message!=='API_HTTP_503'&&message!=='API_HTTP_408'&&message!=='API_HTTP_429'){
+          try{fs.rmSync(staged,{force:true});}catch{}
+          staged=null;
+        }
+        if(message==='API_HTTP_400')fail('PLUGIN_IMAGE_REJECTED');
+        if(message==='API_HTTP_409')fail('PLUGIN_IMAGE_ACCOUNT_CHANGED');
+        if(message==='API_HTTP_429')fail('PLUGIN_IMAGE_BUSY');
+        if(message==='API_HTTP_401'||message==='API_HTTP_403')fail('PLUGIN_IMAGE_NATIVE_UNAVAILABLE');
+        fail('PLUGIN_IMAGE_UNCONFIRMED');
+      }
+      if(accepted?.ret!==0){
+        try{fs.rmSync(staged,{force:true});}catch{}
+        staged=null;
+        fail('PLUGIN_IMAGE_REJECTED');
+      }
+      try{fs.rmSync(staged,{force:true});}catch{}
+      staged=null;
+      this.status.last_error='';
+      return {id,state:'accepted',accepted:true,confirmed:false};
+    }finally{
+      this.targetsSending.delete(key);
+    }
+  }
   async action(request) {
     const response = { status: 'failed', retcode: 1407, data: {}, ...(request?.echo === undefined ? {} : { echo: request.echo }) };
     this.activeActions++;
@@ -822,6 +904,7 @@ export class HookOneBot {
     await this.checkNative();
     this.server = http.createServer((req, res) => {
       if (this.voiceSend.handle(req, res)) return;
+      if (req.method === 'POST' && req.url === '/plugin-image') { void this.handlePluginImage(req, res); return; }
       if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
       if (req.url === '/status') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(this.status));
