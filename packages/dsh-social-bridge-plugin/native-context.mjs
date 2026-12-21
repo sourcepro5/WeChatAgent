@@ -147,15 +147,16 @@ export function apply(ctx, config={}) {
       backfillHistory(key);const after=Date.parse(date+'T00:00:00+08:00')/1000,rows=history.db.prepare("SELECT body FROM records WHERE chat IN (?,?,?) AND source!='legacy-context' AND at>=? AND at<? ORDER BY at DESC,seq DESC LIMIT 200").all(key,key+':assistant',key+':assistant-chat',after,after+86400),selected=[];let size=0;
       for(const row of rows){const body=JSON.parse(row.body);if(body.forwardedRecord||body.quoteReply||body.outgoing&&body.delivery_status!=='confirmed'||!body.text?.trim())continue;const text=body.text.slice(0,400);if(size+text.length>14000)break;size+=text.length;selected.unshift({at:body.timestamp,who:body.outgoing?'助手':body.sender_name||'群友',text});}return selected;
     };
-  const memeLibrary=createMemeLibrary({ctx,root,isAllowed:accountReady});
+  const memeLibrary=createMemeLibrary({ctx,root,isAllowed:accountReady,localAuthToken:token});
   let extensionPromise;
   async function extensions() {
     if(internalGroupChat)return null; // Member chat never gains task tools.
-    extensionPromise??=import('../plugin-api/index.mjs').then(sdk=>({sdk,runtime:new sdk.PluginRuntime({root,accountScope:loadedAccount.id||loadedAccount.legacyId||'unbound',isAllowed:accountReady,hotReload:true,canReload:()=>pending.size===0,
+    extensionPromise??=import(new URL('../plugin-api/index.mjs'+runtimeQuery,import.meta.url).href).then(sdk=>({sdk,runtime:new sdk.PluginRuntime({root,accountScope:loadedAccount.id||loadedAccount.legacyId||'unbound',isAllowed:accountReady,hotReload:true,canReload:()=>pending.size===0,
       personaFor:key=>localPersona(root,key),rowsForDate:pluginRowsForDate,isBusy:key=>key?!!mappings[key]&&(pending.has(mappings[key])||ctx.agents.get(mappings[key])?.status==='running'):pending.size>0,
       canSchedule:()=>{try{const state=JSON.parse(fs.readFileSync(path.join(root,'state/runtime.json'),'utf8').replace(/^\uFEFF/,''));return ['bridge','adapter'].every(name=>{const pid=state[name]?.pid;if(!Number.isSafeInteger(pid)||pid<1)return false;try{process.kill(pid,0);return true;}catch{return false;}});}catch{return false;}},
       generateText:sdk.createPluginModelUtility({ctx,provider,model,createUserMessage,BlockAssembler,recordUsage:row=>history.putUsage(row)}),
-      historyFor:(key,limit)=>{backfillHistory(key);return history.windowRows(key,{recentMessages:limit});},log:line=>log.warn(line)})})).catch(error=>{log.warn('plugin host unavailable:',error.message);return null;});
+      historyFor:(key,limit)=>{backfillHistory(key);return history.windowRows(key,{recentMessages:limit});},log:line=>log.warn(line),
+      sendImage:({conversationKey,image})=>sdk.sendPluginImage({root,key:conversationKey,image})})})).catch(error=>{log.warn('plugin host unavailable:',error.message);return null;});
     return extensionPromise;
   }
 

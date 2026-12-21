@@ -14,15 +14,54 @@ export {createPluginModelUtility} from './model-utility.mjs';
 export const TOOL_POLICY=Symbol.for('wechatagent.extension-tools.v1');
 
 const text=value=>String(value??'').slice(0,12000);
+export const PLUGIN_IMAGE_MAX_BYTES=4*1024*1024;
+const PLUGIN_IMAGE_BASE64_LIMIT=Math.ceil(PLUGIN_IMAGE_MAX_BYTES/3)*4;
+const pluginImageMagic={
+  'image/png':bytes=>bytes.length>=8&&bytes[0]===0x89&&bytes[1]===0x50&&bytes[2]===0x4e&&bytes[3]===0x47&&bytes[4]===0x0d&&bytes[5]===0x0a&&bytes[6]===0x1a&&bytes[7]===0x0a,
+  'image/jpeg':bytes=>bytes.length>=3&&bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff,
+  'image/webp':bytes=>bytes.length>=12&&bytes.subarray(0,4).toString('ascii')==='RIFF'&&bytes.subarray(8,12).toString('ascii')==='WEBP',
+};
+export function validatePluginImage(image){
+  if(!image||typeof image!=='object'||Array.isArray(image))throw fail('PLUGIN_IMAGE_INVALID');
+  const keys=Object.keys(image);
+  if(keys.length!==2||!keys.includes('mimeType')||!keys.includes('base64'))throw fail('PLUGIN_IMAGE_INVALID');
+  const {mimeType,base64}=image;
+  if(!Object.hasOwn(pluginImageMagic,mimeType)||typeof base64!=='string'||!base64||base64.length>PLUGIN_IMAGE_BASE64_LIMIT||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)||base64.length%4!==0)throw fail('PLUGIN_IMAGE_INVALID');
+  const bytes=Buffer.from(base64,'base64');
+  if(bytes.length<1||bytes.length>PLUGIN_IMAGE_MAX_BYTES||bytes.toString('base64')!==base64||!pluginImageMagic[mimeType](bytes)){
+    throw fail(bytes.length>PLUGIN_IMAGE_MAX_BYTES?'PLUGIN_IMAGE_TOO_LARGE':'PLUGIN_IMAGE_INVALID');
+  }
+  return {mimeType,base64};
+}
+export async function sendPluginImage({root,key,image,fetchImpl=globalThis.fetch}){
+  const config=json(path.join(root,'config/wechatagent.json'));
+  const port=Number(config?.ports?.adapter);
+  if(!Number.isSafeInteger(port)||port<1||port>65535)throw fail('PLUGIN_IMAGE_HOST_UNAVAILABLE');
+  let response;
+  try{
+    response=await fetchImpl(`http://127.0.0.1:${port}/plugin-image`,{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({conversationKey:key,image}),
+      redirect:'error',signal:AbortSignal.timeout(6000),
+    });
+  }catch{throw fail('PLUGIN_IMAGE_HOST_UNAVAILABLE');}
+  let body=null;try{body=await response.json();}catch{}
+  if(!response.ok||body?.ok!==true){
+    const code=typeof body?.code==='string'&&/^[A-Z][A-Z0-9_]{2,79}$/.test(body.code)?body.code:'PLUGIN_IMAGE_SEND_FAILED';
+    throw fail(code);
+  }
+  return {state:'accepted',accepted:true,confirmed:body.confirmed===true,id:typeof body.id==='string'?body.id:''};
+}
 export class PluginRuntime{
-  constructor({root,accountScope='unbound',isAllowed=()=>true,historyFor=()=>[],rowsForDate=()=>[],personaFor=()=>{throw fail('PLUGIN_PERSONA_UNAVAILABLE');},generateText,readAudio,isBusy=()=>false,canSchedule=()=>true,now=Date.now,log=()=>{},fetchText=safeFetch,toolTimeoutMs=8000,onlyFeatures=[],hotReload=false,canReload=()=>true}){
+  constructor({root,accountScope='unbound',isAllowed=()=>true,historyFor=()=>[],rowsForDate=()=>[],personaFor=()=>{throw fail('PLUGIN_PERSONA_UNAVAILABLE');},generateText,readAudio,isBusy=()=>false,canSchedule=()=>true,now=Date.now,log=()=>{},fetchText=safeFetch,toolTimeoutMs=8000,onlyFeatures=[],hotReload=false,canReload=()=>true,sendImage=async()=>{throw fail('PLUGIN_IMAGE_HOST_UNAVAILABLE');}}){
     this.root=path.resolve(root);this.accountScope=hash(accountScope);this.isAllowed=isAllowed;this.historyFor=historyFor;this.log=log;this.fetchText=fetchText;
     this.records=new Map();this.dirty=true;this.revision='';this.closed=false;
     this.appliedRevision=null;this.hotReload=hotReload;this.canReload=canReload;
     this.stopping=Promise.resolve();
     this.onlyFeatures=onlyFeatures;
     this.readAudio=readAudio??createAudioReader(root);
-    this.accountBound=accountScope!=='unbound'&&!!accountScope;this.accountId=/^[a-f0-9]{64}$/.test(accountScope)?accountScope:hash(accountScope);Object.assign(this,{rowsForDate,personaFor,generateText,isBusy,canSchedule,now});this.utilityCalls=0;this.scheduleRetry=new Map();
+    this.accountBound=accountScope!=='unbound'&&!!accountScope;this.accountId=/^[a-f0-9]{64}$/.test(accountScope)?accountScope:hash(accountScope);Object.assign(this,{rowsForDate,personaFor,generateText,isBusy,canSchedule,now,sendImage});this.utilityCalls=0;this.scheduleRetry=new Map();
     this.toolTimeoutMs=Math.max(20,Math.min(8000,toolTimeoutMs));
     this.watchers=[];
     this.watch(directory(root,'plugins'),{recursive:true},()=>this.invalidateRegistrations());
@@ -224,7 +263,7 @@ export class PluginRuntime{
   service(record,turn,signal,readOnly=false){
     const check=permission=>{if(signal.aborted||!this.active(record,turn.conversationKey,permission))throw fail('PLUGIN_PERMISSION_DENIED');};
     return async(method,args)=>{
-      const limit=method.startsWith('documents.')?1100000:method==='model.generate'?128*1024:method==='audio.write'?384*1024:64*1024;
+      const limit=method==='reply.image'?PLUGIN_IMAGE_BASE64_LIMIT+4096:method.startsWith('documents.')?1100000:method==='model.generate'?128*1024:method==='audio.write'?384*1024:64*1024;
       if(!Array.isArray(args)||Buffer.byteLength(JSON.stringify(args))>limit)throw fail('PLUGIN_SERVICE_ARGUMENT_INVALID');
       if(method==='audio.read'){
         check('audio_read');if(readOnly)throw fail('PLUGIN_HOOK_READ_ONLY');
@@ -285,6 +324,16 @@ export class PluginRuntime{
       if(method==='reply'){
         check('reply');if(readOnly)throw fail('PLUGIN_HOOK_READ_ONLY');if(turn.replyDisabled)throw fail('PLUGIN_ACTION_REPLY_UNAVAILABLE');if(typeof args[0]!=='string'||!args[0].trim()||turn.replies.reduce((sum,item)=>sum+item.text.length+1,0)+args[0].length>12000||turn.replies.length>=3)throw fail('PLUGIN_REPLY_LIMIT');
         turn.replies.push({id:record.id,text:args[0].trim()});return {queued:true};
+      }
+      if(method==='reply.image'){
+        check('reply');if(readOnly)throw fail('PLUGIN_HOOK_READ_ONLY');if(turn.replyDisabled)throw fail('PLUGIN_ACTION_REPLY_UNAVAILABLE');
+        if((turn.imageReplies??0)>=2)throw fail('PLUGIN_IMAGE_LIMIT');
+        const image=validatePluginImage(args[0]);
+        const result=await this.sendImage({conversationKey:turn.conversationKey,image});
+        check('reply');
+        if(!result||result.state!=='accepted'||result.accepted!==true)throw fail('PLUGIN_IMAGE_SEND_FAILED');
+        turn.imageReplies=(turn.imageReplies??0)+1;
+        return result;
       }
       if(method==='fetch'){
         check('web_fetch');if(readOnly)throw fail('PLUGIN_HOOK_READ_ONLY');if(turn.networkOptOut)throw fail('PLUGIN_NETWORK_DISABLED_FOR_TURN');

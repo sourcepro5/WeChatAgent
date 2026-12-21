@@ -18,6 +18,7 @@ function context(call,data,signal){
     model:Object.freeze({generate:options=>service(call,'model.generate',[options])}),
     history:Object.freeze({recent:options=>service(call,'history.recent',[options??{}]),today:options=>service(call,'history.today',[options??{}])}),
     reply:text=>service(call,'reply',[text]),
+    replyImage:image=>service(call,'reply.image',[image]),
     fetch:async(url,options)=>{const result=await service(call,'fetch',[url,options??{}]);return new Response([204,205,304].includes(result.status)?null:result.body,{status:result.status,headers:result.headers});},
   });
 }
