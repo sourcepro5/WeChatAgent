@@ -223,6 +223,13 @@ const { pathToFileURL } = require('node:url');
     const workspacePath=path.join(fixture,'目标 工作区');fs.mkdirSync(workspacePath);
     const workspaceCreated=await rpc('/session-groups/create',{title:'聊天分组',path:workspacePath,revision:workspaceList.revision});
     const targetGroup=workspaceCreated.groups.find(item=>item.path===workspacePath);assert(targetGroup);
+    const environmentId=ctx.workspaceRegistry.get(targetGroup.id).defaultEnvironmentId;
+    if(environmentId && ctx.workspaceRegistry.environments?.setResources){
+      const extraDirectory=path.join(fixture,'附加工作目录');fs.mkdirSync(extraDirectory);
+      await ctx.workspaceRegistry.environments.setResources(environmentId,[{kind:'dir',path:workspacePath},{kind:'dir',path:extraDirectory}]);
+      const groups=await rpc('/session-groups');
+      assert.equal(groups.groups.find(item=>item.id===targetGroup.id)?.path,workspacePath);
+    }
     const callsBeforeMove=calls.length;
     const workspaceMoved=await rpc('/session-groups/move',{conversationKey:workspaceIdentity.conversationKey,expectedSessionId:workspaceSource.sessionId,groupId:targetGroup.id,confirmed:true});
     assert(workspaceMoved.historyCopied);assert.notEqual(workspaceMoved.sessionId,workspaceSource.sessionId);assert.equal(calls.length,callsBeforeMove);

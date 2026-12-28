@@ -4,6 +4,18 @@ import crypto from 'node:crypto';
 import {allowedConversation} from './conversation-policy.mjs';
 
 export const groupFault = (code, status = 409) => Object.assign(Error(code), {code, status});
+
+// DSH 0.4 stores workspace directories in the default environment.
+export function workspaceDirectory(registry, workspace) {
+  if (typeof workspace?.path === 'string' && path.isAbsolute(workspace.path)) return workspace.path;
+  if (!workspace?.defaultEnvironmentId || !registry?.environments?.mainDirectory) return undefined;
+  try {
+    const directory = registry.environments.mainDirectory(workspace.defaultEnvironmentId);
+    return typeof directory === 'string' && path.isAbsolute(directory) ? directory : undefined;
+  } catch {
+    return undefined;
+  }
+}
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const titleOf = value => {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 60 || /[\x00-\x1f\x7f]/.test(value)) throw groupFault('SESSION_GROUP_INVALID_NAME', 400);
@@ -20,7 +32,7 @@ export function createSessionGroups({ctx, root, isAllowed, move, references=()=>
     if (!isAllowed()) throw groupFault('SESSION_GROUP_ACCOUNT_CHANGED');
     let owner; try { owner = registry(); } catch { return {available:false,groups:[],revision:'',reason:'SESSION_GROUP_SERVICE_UNAVAILABLE'}; }
     const archived=new Set(owner.archivedSessionIds??[]);
-    const groups = owner.list().map(group => ({id:String(group.id),title:group.title,path:group.path,sessionIds:group.sessionIds.map(String).filter(id=>!archived.has(id)),updatedAt:group.updatedAt ?? 0}));
+    const groups = owner.list().map(group => ({id:String(group.id),title:group.title,path:workspaceDirectory(owner,group)??'',sessionIds:group.sessionIds.map(String).filter(id=>!archived.has(id)),updatedAt:group.updatedAt ?? 0}));
     return {available:true,groups,revision:digest(groups)};
   }
   const groupFor = (sid, profile = {}) => {

@@ -21,7 +21,7 @@ import {trackToolOrigins} from './plugin-catalog.mjs';
 import {ASSISTANT_ACCESS,assistantSenderAllowed,assistantGroupChatAllowed,assistantControlAllowed} from './assistant-policy.mjs';
 import {conversationAccess,allowedConversation} from './conversation-policy.mjs';
 import {readWorkMode,createWorkModeSlots,scopeHistory,assistantChatInstructionsFor,ASSISTANT_PRESET,WORK_MODE_POLICY} from './work-modes.mjs';
-import {createSessionGroups,groupFault} from './session-groups.mjs';
+import {createSessionGroups,groupFault,workspaceDirectory} from './session-groups.mjs';
 import {API_VERSION,HOST_RUNTIME,HOST_FEATURES,PERMISSIONS,CONTRACT_REVISION} from '../plugin-api/contract.mjs';
 const runtimeQuery=new URL(import.meta.url).search;
 const {nativeMemorySummaries}=await import(new URL('./memory-summary.mjs'+runtimeQuery,import.meta.url));
@@ -382,6 +382,9 @@ export function apply(ctx, config={}) {
     // A move never waits behind a model turn and never cancels a real reply.
     if(operations.has(key))throw groupFault('SESSION_GROUP_SESSION_BUSY');
     return serialize(key,async()=>{
+      const registry=ctx.get?.('workspaceRegistry');
+      const targetPath=workspaceDirectory(registry,workspace);
+      if(!targetPath)throw groupFault('SESSION_GROUP_INVALID_PATH',400);
       const previousSid=mappings[key]??null,previousProfile=profiles[key];
       if(body.expectedSessionId!==previousSid)throw groupFault('SESSION_GROUP_SESSION_CHANGED');
       const active=previousSid&&ctx.agents.get(previousSid);
@@ -389,7 +392,7 @@ export function apply(ctx, config={}) {
       const check=()=>{signal?.throwIfAborted();if(!accountReady())throw groupFault('SESSION_GROUP_ACCOUNT_CHANGED');};
       check();
       if(!previousSid){
-        profiles[key]={...previousProfile,workspaceId:String(workspace.id),workspacePath:workspace.path};
+        profiles[key]={...previousProfile,workspaceId:String(workspace.id),workspacePath:targetPath};
         try{persist();}catch(error){if(previousProfile)profiles[key]=previousProfile;else delete profiles[key];throw error;}
         return {ok:true,sessionId:null,groupId:String(workspace.id),historyCopied:false};
       }
@@ -399,27 +402,37 @@ export function apply(ctx, config={}) {
       await ctx.sessions.flush(agent.session);check();
       let currentPath;
       try{currentPath=await fs.promises.realpath(agent.session.header.cwd);}catch{throw groupFault('SESSION_GROUP_SOURCE_UNAVAILABLE');}
-      if(currentPath===workspace.path&&!body.forcePreset){
+      if(currentPath===targetPath&&!body.forcePreset){
         await workspace.attachSession(sid);check();
-        profiles[key]={...profiles[key],workspaceId:String(workspace.id),workspacePath:workspace.path};
+        profiles[key]={...profiles[key],workspaceId:String(workspace.id),workspacePath:targetPath};
         try{persist();}catch(error){profiles[key]=previousProfile;throw error;}
         return {ok:true,sessionId:sid,groupId:String(workspace.id),historyCopied:false};
       }
       if(body.confirmed!==true)throw groupFault('SESSION_GROUP_CONFIRM_REQUIRED',400);
-      const registry=ctx.get('workspaceRegistry'),known=new Set([...registry.list().flatMap(item=>item.sessionIds),...registry.archivedSessionIds]);
+      const known=new Set([...registry.list().flatMap(item=>item.sessionIds),...registry.archivedSessionIds]);
       const persistence=ctx.get?.('sessionPersistence');
       if(persistence?.list)for(const record of await persistence.list())known.add(record.header.id);
       let generation=profiles[key]?.generation??0,nextSid;
       do{if(++generation>1000000)throw groupFault('SESSION_GROUP_GENERATION_LIMIT');nextSid=accountSidFor(key,generation);}while(known.has(nextSid)||ctx.agents.get(nextSid));
       const events=agent.session.snapshotEvents();
       const setup=async agentCtx=>{const mounted=await ctx.agentPresets.mount(agentCtx,preset);if(profiles[key]?.workMode==='assistant'&&preset!==ASSISTANT_PRESET)applyAssistantToolGuard(agentCtx);if(mounted?.id!==preset)throw Error('Safe native session preset failed to mount');};
-      let child,committed=false;
+      let child,seedCreated=false,committed=false;
       try{
-        child=await ctx.agents.create({sessionId:nextSid,meta:{cwd:workspace.path,agentPreset:preset,parentSession:sid,...(events.length?{isSeeded:true}:{})},...(events.length?{seed:events,inheritedEventCount:events.length}:{}),agentOptions:{provider,model},setup,signal});
+        const meta={cwd:targetPath,agentPreset:preset,parentSession:sid,...(events.length?{isSeeded:true}:{})};
+        const options={agentOptions:{provider,model},setup,signal};
+        if(events.length&&typeof ctx.agents.createFromData==='function'){
+          // DSH 0.4 separates importing Session data from creating an Agent.
+          const data=await ctx.get('sessionData').create(nextSid,meta,{seed:events,inheritedEventCount:events.length,signal});
+          seedCreated=true;
+          // DSH 0.3 needs the explicit create mode to emit the inherited-history marker.
+          child=await ctx.agents.createFromData(data,{...options,mode:'create'});
+        }else{
+          child=await ctx.agents.create({sessionId:nextSid,meta,...(events.length?{seed:events,inheritedEventCount:events.length}:{}),...options});
+        }
         const nextAgent=ctx.agents.get(nextSid);if(!nextAgent)throw Error('DSH agent was not published');
         await ctx.sessions.flush(nextAgent.session);await workspace.attachSession(nextSid);check();
         mappings[key]=nextSid;
-        profiles[key]={...profiles[key],generation,workspaceId:String(workspace.id),workspacePath:workspace.path,
+        profiles[key]={...profiles[key],generation,workspaceId:String(workspace.id),workspacePath:targetPath,
           previousSessions:[...(profiles[key]?.previousSessions??[]),sid].slice(-20),workspaceMove:{from:sid,to:nextSid,at:Date.now(),historyCopied:true}};
         try{persist();}catch(error){mappings[key]=sid;profiles[key]=previousProfile;throw error;}
         committed=true;handles.set(nextSid,child);
@@ -428,7 +441,7 @@ export function apply(ctx, config={}) {
         try{await registry.archiveSession(sid);}catch{archivePending=true;}
         return {ok:true,sessionId:nextSid,previousSessionId:sid,groupId:String(workspace.id),historyCopied:true,archivePending};
       }finally{
-        if(child&&!committed){await child.dispose().catch(()=>{});await registry.archiveSession(nextSid).catch(()=>{});}
+        if(!committed&&(child||seedCreated)){if(child)await child.dispose().catch(()=>{});await registry.archiveSession(nextSid).catch(()=>{});}
       }
     });
   }
