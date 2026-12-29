@@ -29,7 +29,9 @@ export class ReverseOneBotServer extends EventEmitter {
     if (!['127.0.0.1', 'localhost', '::1'].includes(this.config.host) && !this.config.token) {
       throw new Error('non-loopback OneBot listener requires a token');
     }
-    const server = http.createServer((_req, res) => { res.writeHead(404); res.end(); });
+    const server = http.createServer((req, res) => {
+      if (!this.emit('request', req, res)) { res.writeHead(404); res.end(); }
+    });
     server.on('upgrade', (req, socket, head) => {
       const { path, token } = this.config;
       const reject = (code) => { socket.end(`HTTP/1.1 ${code}\r\nConnection: close\r\n\r\n`); };

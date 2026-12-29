@@ -718,6 +718,32 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
         statusTime=0;return reply(200,{ok:true,id:String(body.id),name:value.displayName});
       }
       if(['/api/assistant-task/status','/api/assistant-task/cancel','/api/assistant-task/list'].includes(route))return reply(200,await plugin(route.slice(4),{conversationKey:body.key,taskId:body.taskId,localControl:true}));
+      if (route === '/api/proactive-once') {
+        const {config,revision}=snapshot(), {key}=body, w=config.wechat;
+        if (body.revision!==revision) throw fault('配置已变化，请重新打开此聊天设置。',409);
+        if (!allowedConversation(w,key)||conversationWorkMode(w,key)!=='social'||
+            w.proactive?.enabled!==true||w.proactive?.chats?.[key]!==true)
+          throw fault('请先为此聊天开启主动聊天并保存。',409);
+        const hint=body.hint??'';
+        if(typeof hint!=='string'||hint.length>500||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(hint))
+          throw fault('本次提示限 500 字，请删除特殊控制字符。',400);
+        const ticket=crypto.randomBytes(32).toString('hex');
+        const dir=path.join(root,'state','proactive'),file=path.join(dir,'once-'+ticket+'.json');
+        fs.mkdirSync(dir,{recursive:true});
+        fs.writeFileSync(file,JSON.stringify({key,revision,at:Date.now(),hintHash:hash(hint)}),{flag:'wx',mode:0o600});
+        try {
+          const response=await fetchImpl('http://127.0.0.1:'+config.ports.onebot+'/proactive-once',{
+            method:'POST',redirect:'error',headers:{'X-Proactive-Ticket':ticket},body:hint,signal:AbortSignal.timeout(150000),
+          });
+          if(response.status===404) return reply(200,{code:'offline'});
+          const result=await response.json();
+          return reply(200,{code:result.code});
+        } catch {
+          return reply(200,{code:fs.existsSync(file)?'offline':'unconfirmed'});
+        } finally {
+          fs.rmSync(file,{force:true});
+        }
+      }
       if (route === '/api/chat-settings') {
         const previous = snapshot();
         if (body.revision !== previous.revision) throw fault('配置已变化，请重新打开此会话设置。', 409);

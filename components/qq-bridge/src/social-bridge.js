@@ -16,7 +16,7 @@ import { selectRoleText } from './role-card.js';
 import { socialPersona } from './core/social-persona.js';
 import { stickerPolicy } from './core/sticker-policy.js';
 import { searchPolicy } from '../../../packages/dsh-social-bridge-plugin/search-policy.mjs';
-import {ProactiveEngine} from './core/proactive-engine.js';
+import {ProactiveEngine, handleProactiveRequest} from './core/proactive-engine.js';
 import { ContextMaintenance } from './core/context-maintenance.js';
 import {HistoryStore} from '../../../packages/dsh-social-bridge-plugin/history-store.mjs';
 import {scopeHistory} from '../../../packages/dsh-social-bridge-plugin/work-modes.mjs';
@@ -147,6 +147,11 @@ if (sendPrivateTest) adapter.once('open', () => {
     .catch((error) => log(`[WeChat] private test failed=${error?.message ?? error}`));
 });
 await Promise.all([connection.check({force:true}),memberConnection.check({force:true})]);connection.start();memberConnection.start();
+// The console passes a single-use local ticket, never a message or a raw target.
+adapter.server.on('request', (req,res) => void handleProactiveRequest(req,res,{
+  root:historyRoot,engine:proactive,
+  accountReady:()=>!!historyAccount.id && activeReaderAccount(historyRoot).id===historyAccount.id,
+}));
 await adapter.start();
 log(`[Social] reverse OneBot listening on 127.0.0.1:${wechat.onebot?.server?.port ?? 11229}${wechat.onebot?.server?.path ?? '/ws'}`);
 const replayTimer = setInterval(() => {
