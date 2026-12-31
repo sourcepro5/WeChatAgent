@@ -143,7 +143,13 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
       ],
       settings.proactive ? 'on' : 'off',
       `总开关当前${w.proactive?.enabled ? '开启' : '关闭'}。`,
-    )}<div class="field"><label for="chat-context">上下文压缩阈值 / token</label><input id="chat-context" data-chat-field="context" type="number" min="0" max="2000000" step="1" value="${settings.context ?? ''}" placeholder="继承 ${w.context?.maxTokens ?? 100000}"><small>留空继承默认，0 关闭，启用至少 4,000。</small></div></div>`;
+    )}<div class="field full" id="proactive-once">
+      <label for="chat-proactive-hint">本次提示（可选）</label>
+      <textarea id="chat-proactive-hint" rows="2" maxlength="500" placeholder="例如：聊聊周末的计划，语气轻松一点。留空则自由发挥。"></textarea>
+      <div class="button-row"><button type="button" class="button" id="chat-proactive-once">立即主动聊天一次</button>
+      <button type="button" class="button primary" id="chat-proactive-confirm" hidden>确认触发</button></div>
+      <small id="chat-proactive-status" role="status" aria-live="polite"></small>
+    </div><div class="field"><label for="chat-context">上下文压缩阈值 / token</label><input id="chat-context" data-chat-field="context" type="number" min="0" max="2000000" step="1" value="${settings.context ?? ''}" placeholder="继承 ${w.context?.maxTokens ?? 100000}"><small>留空继承默认，0 关闭，启用至少 4,000。</small></div></div>`;
     const body = `<form id="chat-settings-form" novalidate><p class="conversation-identity"><span class="status-tag ok">${key.includes(':group:') ? '群聊' : '好友'}</span><span class="mono">ID ${esc(key.split(':').at(-1))}</span></p><div class="conversation-tabs" role="tablist" aria-label="会话设置类别"><button type="button" role="tab" id="chat-tab-settings" aria-controls="chat-panel-settings" data-chat-tab="settings">基本设置</button><button type="button" role="tab" id="chat-tab-access" aria-controls="chat-panel-access" data-chat-tab="access">能力与权限 <span id="chat-access-count"></span></button></div><div class="conversation-scroll"><section id="chat-panel-settings" role="tabpanel" aria-labelledby="chat-tab-settings">${settingsPanel}</section><section id="chat-panel-access" role="tabpanel" aria-labelledby="chat-tab-access"><div id="assistant-capability-profile" class="form-grid" ${settings.workMode === 'assistant' ? '' : 'hidden'}><div class="field full"><label for="chat-native-preset">DSH 任务预设</label><select id="chat-native-preset">${[...new Map([['wechat-assistant', { id: 'wechat-assistant', name: '微信助手（默认）' }], ...(catalog?.presets ?? []).map(item => [item.id, item]), ...(selected.preset ? [[selected.preset, { id: selected.preset, name: selected.preset }]] : [])]).values()].map(item => '<option value="' + esc(item.id) + '" ' + ((selected.preset ?? 'wechat-assistant') === item.id ? 'selected' : '') + '>' + esc(item.name) + '</option>').join('')} </select><small>切换预设会新建续接会话并归档旧会话。</small></div><div class="field full"><label for="chat-access-mode">助手能力配置</label><select id="chat-access-mode"><option value="custom" ${selected.mode !== 'native' ? 'selected' : ''}>逐项授权</option><option value="native" ${selected.mode === 'native' ? 'selected' : ''}>使用 DSH 可用能力</option></select><small>可逐项勾选，或直接同步 DSH 当前可用能力。</small></div><div class="field"><label for="chat-task-timeout">任务时限（分钟）</label><input id="chat-task-timeout" type="number" min="5" max="120" value="${selected.timeoutMinutes ?? 30}"></div><div class="field"><label for="chat-tool-limit">工具调用上限</label><input id="chat-tool-limit" type="number" min="10" max="1000" value="${selected.toolLimit ?? 200}"></div><div class="field full"><label><input id="chat-remote-approval" type="checkbox" ${selected.remoteApproval ? 'checked' : ''}>允许管理员在微信中确认审批</label><small>默认在 DSH 本机审批，开启后可回复编号确认。</small></div><p class="card-description full">微信命令：助手帮助、助手能力、任务列表、任务状态、取消任务、继续任务、工作区列表。</p></div><div class="capability-toolbar"><input id="chat-capability-search" type="search" aria-label="搜索插件、技能或工具" placeholder="搜索插件、技能或工具"><label><input type="checkbox" id="chat-selected-only">仅看已选</label><button type="button" class="button small" id="chat-catalog-refresh">刷新清单</button></div><p id="chat-catalog-status" class="card-description" role="status"></p><div id="chat-capability-options"></div><p id="chat-capability-empty" class="empty-state" hidden>没有匹配的技能或工具。</p></section></div><div class="conversation-footer"><p id="chat-save-error" class="extension-error" role="alert" hidden></p><div id="chat-discard-prompt" class="notice" hidden><span>此会话有未保存的修改。</span><button class="button small" type="button" id="chat-keep-editing">继续编辑</button><button class="button small" type="button" id="chat-discard">放弃修改</button></div><div class="conversation-save-row"><span id="chat-save-state" class="subtle" role="status"></span><div class="button-row"><button class="button" type="button" data-close>取消</button><button class="button primary" type="submit">保存</button></div></div></div></form>`;
     modal(`会话设置 · ${nameOf(key)}`, body, {
       className: 'conversation-modal',
@@ -221,6 +227,66 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
     });
     const dirty = () => !same(read(), original);
     const button = form.querySelector('[type=submit]');
+    const onceHint = form.querySelector('#chat-proactive-hint'),
+      once = form.querySelector('#chat-proactive-once'),
+      confirmOnce = form.querySelector('#chat-proactive-confirm'),
+      onceStatus = form.querySelector('#chat-proactive-status');
+    let confirming = false, sending = false, outcome = '';
+    const messages = {
+      confirmed: '已发送，微信已确认接收。',
+      unconfirmed: '结果尚未确认，请先查看微信，避免重复发送。',
+      no_draft: '两次生成都未得到可发送的正文。未发送，请调整本次提示。',
+      duplicate: '内容与近期主动消息重复，本次未发送。',
+      blocked: '有待处理消息、回执未确认或对方要求免打扰，本次未触发。',
+      outside: '当前不在允许主动聊天的时段内。',
+      busy: '聊天正在处理中，请稍后再试。',
+      cancelled: '聊天状态已变化，本次已取消。',
+      stale: '账号或设置已变化，请重新打开此聊天。',
+      disabled: '请先为此聊天开启主动聊天并保存。',
+      offline: '请检查机器人和 DSH 是否已启动，更新后需完整重启 WeChatAgent。',
+      failed: '本次生成失败，请检查服务状态。',
+    };
+    function paintOnce(changed, assistant) {
+      form.querySelector('#proactive-once').hidden = assistant;
+      if (assistant) onceHint.value = '';
+      const hint = !w.proactive?.enabled ? '请先开启定时主动聊天总开关。'
+        : changed ? '请先保存此会话的修改。'
+        : !original.settings.proactive ? messages.disabled : '';
+      once.disabled = !!hint || assistant || session.saving || session.refreshing === true || sending;
+      onceHint.disabled = once.disabled;
+      if (once.disabled) confirming = false;
+      confirmOnce.hidden = !confirming;
+      once.textContent = sending ? '正在拟稿…' : confirming ? '取消' : '立即主动聊天一次';
+      onceStatus.textContent = sending ? '正在后台处理，关闭窗口不会取消本次请求。'
+        : confirming ? '确认后将生成并直接向「' + nameOf(key) + '」发送一条微信消息。'
+        : hint || outcome || '确认后按当前人格写一句并发送。跳过间隔和空闲等待，仍遵守允许时段。';
+    }
+    onceHint.addEventListener('input', () => {
+      confirming = false;
+      outcome = '';
+    });
+    once.addEventListener('click', () => {
+      if (!current() || sending || once.disabled || dirty()) return;
+      confirming = !confirming;
+      outcome = '';
+      paint();
+    });
+    confirmOnce.addEventListener('click', async () => {
+      if (!current() || !confirming || sending || once.disabled || dirty()) return;
+      sending = true;
+      paint();
+      try {
+        const { code } = await api('/api/proactive-once', { key, revision: saved.revision, hint: onceHint.value.trim() });
+        if (['confirmed', 'unconfirmed'].includes(code)) onceHint.value = '';
+        outcome = messages[code] ?? messages.unconfirmed;
+      } catch (error) {
+        outcome = [400, 409].includes(error.status) ? error.message : messages.unconfirmed;
+      } finally {
+        sending = false;
+        if (current()) paint();
+        else toast(nameOf(key) + ' · ' + outcome);
+      }
+    });
     function paint() {
       const proactive = form.querySelector('#chat-proactive'),
         assistant = form.querySelector('#chat-workMode').value === 'assistant';
@@ -252,7 +318,8 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
           ? '尚未指定管理员，暂无法执行群任务。'
           : '尚未指定管理员，私聊助手暂不可用。';
       const changed = dirty();
-      button.disabled = session.saving || session.refreshing || !changed;
+      paintOnce(changed, assistant);
+      button.disabled = sending || session.saving || session.refreshing || !changed;
       button.textContent = session.saving ? '正在保存…' : '保存';
       form.querySelector('#chat-save-state').textContent = session.saving
         ? '正在保存…'
@@ -454,7 +521,7 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
     });
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      if (session.saving || session.refreshing || !dirty()) return;
+      if (sending || session.saving || session.refreshing || !dirty()) return;
       if (!form.checkValidity()) {
         const invalid = form.querySelector(':invalid');
         switchTab(invalid?.closest('[role=tabpanel]')?.id.replace('chat-panel-', '') ?? 'settings');

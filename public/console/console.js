@@ -334,7 +334,7 @@ function updateDraftUI() {
 }
 async function api(route, body, retry = true, options = {}) {
   const timeout = AbortSignal.timeout(
-    route === '/api/browse'
+    route === '/api/browse' || route === '/api/proactive-once'
       ? 180000
       : route === '/api/input-voice/trial' && body !== undefined
         ? 120000

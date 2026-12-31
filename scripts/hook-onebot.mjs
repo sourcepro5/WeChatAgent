@@ -371,7 +371,7 @@ export class HookOneBot {
       if (this.senderBackend === INPUT_BACKEND && this.status.paused) fail('INPUT_PAUSED');
       if(!attempt){
         const currentRows=await this.messages(wxid);
-        if(proactive)this.assertProactive(kind,target,currentRows,proactive,identity,wxid);
+        if(proactive)this.assertProactive(kind,target,currentRows,proactive,identity,wxid,deliveryId);
         const baseline=currentRows.map(row=>String(row.localId)).filter(id=>/^\d+$/.test(id));
         attempt={version:1,key:operation,deliveryId:deliveryId??'',account:identity.account,wxid,text,baseline,
           startedAt:Date.now(),state:'dispatching',...(rejectedBusy?{rejection:rejectedBusy.rejection,firstRejection:rejectedBusy.firstRejection??rejectedBusy.rejection}:{})};
@@ -431,9 +431,20 @@ export class HookOneBot {
       (Number.isSafeInteger(detail.expectedLength)?' length='+detail.expectedLength:'')+' operation='+String(operation).slice(0,12));
     if(code==='INPUT_DISCARD_FAILED')console.log(new Date().toISOString(),'[Input] the pasted text may still be in the WeChat input box; clear it by hand before sending anything there.');
   }
-  assertProactive(kind,target,currentRows,proactive,identity,wxid){
+  assertProactive(kind,target,currentRows,proactive,identity,wxid,deliveryId){
     this.reload();const conversation='wechat:'+kind+':'+target,policy=proactivePolicy(this.project.wechat,conversation);
-    if(!policy.enabled||!withinProactiveWindow(Date.now(),policy))fail('PROACTIVE_NOT_ALLOWED');
+    if(!policy.enabled||!withinProactiveWindow(Date.now(),policy)||conversationWorkMode(this.project.wechat,conversation)!=='social')fail('PROACTIVE_NOT_ALLOWED');
+    // Only a live, matching bridge job can shorten the idle check. Never
+    // accept a caller-supplied override or skip new-message detection.
+    let cutoff=Date.now()-policy.idleMinutes*60000;
+    const stateFile=path.join(this.directory,'state/proactive/state.json');
+    if(deliveryId&&fs.existsSync(stateFile)){
+      const job=read(stateFile).chats?.[conversation]?.job;
+      if(job?.manual===true&&job.id===deliveryId&&job.dispatching===true&&job.snapshot===proactive.contextId){
+        if(!Number.isSafeInteger(job.createdAt)||!(job.expiresAt>Date.now()))fail('PROACTIVE_CONTEXT_CHANGED');
+        cutoff=Math.floor(job.createdAt/1000)*1000-1;
+      }
+    }
     const saved=fs.existsSync(path.join(this.directory,'state/social-messages.json'))?read(path.join(this.directory,'state/social-messages.json')):{chats:{}};
     let preceding;
     if(proactive.precedingDeliveryId){
@@ -442,7 +453,7 @@ export class HookOneBot {
     }
     const rows=saved.chats?.[conversation]??[];
     if(saved.pendingReplies?.[conversation]||declinedProactive(rows)||conversationSnapshot(rows)!==proactive.contextId||
-      currentRows.some(row=>Number(row.createTime)*1000>Date.now()-policy.idleMinutes*60000&&
+      currentRows.some(row=>Number(row.createTime)*1000>cutoff&&
         !(preceding&&row.isSend&&String(row.localId)===String(preceding.response.message_id)&&String(row.fullText??row.content??row.parsedContent??'').trim()===preceding.text.trim())))fail('PROACTIVE_CONTEXT_CHANGED');
   }
   async stickerList(kind,target,query){
