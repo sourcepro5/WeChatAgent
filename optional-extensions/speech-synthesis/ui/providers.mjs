@@ -140,8 +140,8 @@ export const PROVIDERS = Object.freeze([
     tip: '可以从账号读取音色和模型列表。即时声音克隆暂未接入，可在 ElevenLabs 创建后填写音色 ID。',
     tts: {
       tts: {label: '语音合成（Text to Speech）', kind: 'elevenlabs-tts', status: 'pending', fields: ['model', 'voice', 'speed'],
-        models: ['eleven_multilingual_v2'], voices: list([['JBFqnCBsd6RMkjVDRZzb', '官方示例音色']]),
-        defaults: {model: 'eleven_multilingual_v2', voice: 'JBFqnCBsd6RMkjVDRZzb', speed: 1}, note: '输出 wav_16000，语速范围 0.7–1.2。'},
+        models: ['eleven_multilingual_v2'], voices: list([['6WwXjDDEMyNmFG95zycZ', 'Eldrin']]),
+        defaults: {model: 'eleven_multilingual_v2', voice: '6WwXjDDEMyNmFG95zycZ', speed: 1}, note: '输出 wav_16000，语速范围 0.7–1.2。'},
     },
     fileAsr: {stt: {label: '录音文件识别（Speech to Text）', kind: 'elevenlabs-stt', status: 'pending', fields: ['model'], models: ['scribe_v2'], defaults: {model: 'scribe_v2'}}},
   },

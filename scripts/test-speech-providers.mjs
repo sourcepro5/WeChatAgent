@@ -308,7 +308,7 @@ test('OpenAI realtime transcription uses a transcription session at 24 kHz and r
 });
 
 test('ElevenLabs, Azure and Google keep their synthesis and recognition requests in the capability shape', async () => {
-  const eleven = configured({tts: ['elevenlabs', 'tts', {voice: 'JBFqnCBsd6RMkjVDRZzb', speed: 1.5}], fileAsr: ['elevenlabs', 'stt'], recognition: 'file',
+  const eleven = configured({tts: ['elevenlabs', 'tts', {voice: '6WwXjDDEMyNmFG95zycZ', speed: 1.5}], fileAsr: ['elevenlabs', 'stt'], recognition: 'file',
     owners: {tts: {entry: 'elevenlabs'}}, keys: {tts: 'xi-key'}});
   const elevenServer = recorder(async call => {
     assert.equal(call.headers['xi-api-key'], 'xi-key');
