@@ -5,7 +5,7 @@ function Open-HookClient([string]$Executable,[string]$BaseUrl,[ValidateRange(0,1
     $clients=@(Get-CimInstance Win32_Process -Filter "Name='Weixin.exe'" | Where-Object {$_.CommandLine -notmatch '--type=|--crashpad-handler'})
     $matching=@($clients | Where-Object {$_.ExecutablePath -eq $Executable})
     if($matching.Count -gt 1){throw 'WECHAT_MULTIPLE_MATCHING_CLIENTS'}
-    if(@($clients | Where-Object {$_.ExecutablePath -and $_.ExecutablePath -ne $Executable}).Count){throw 'WECHAT_OTHER_CLIENT_RUNNING: Exit the other WeChat normally before opening the configured client.'}
+    # Other installations can coexist. An unknown path could still be our client.
     if(@($clients | Where-Object {-not $_.ExecutablePath}).Count){throw 'WECHAT_CLIENT_PATH_UNAVAILABLE: Existing WeChat process identity is not available; retry after startup finishes.'}
     if(-not $matching.Count){
         if(@(Get-NetTCPConnection -LocalPort $uri.Port -State Listen -ErrorAction SilentlyContinue).Count){throw 'HOOK_PORT_OWNER_MISMATCH'}
@@ -16,7 +16,6 @@ function Open-HookClient([string]$Executable,[string]$BaseUrl,[ValidateRange(0,1
     $watch=[Diagnostics.Stopwatch]::StartNew()
     do {
         $clients=@(Get-CimInstance Win32_Process -Filter "Name='Weixin.exe'" | Where-Object {$_.CommandLine -notmatch '--type=|--crashpad-handler'})
-        if(@($clients | Where-Object {$_.ExecutablePath -and $_.ExecutablePath -ne $Executable}).Count){throw 'WECHAT_OTHER_CLIENT_RUNNING'}
         $unresolved=@($clients | Where-Object {-not $_.ExecutablePath})
         $matching=@($clients | Where-Object {$_.ExecutablePath -eq $Executable})
         if($matching.Count -eq 1 -and -not $unresolved.Count){
@@ -32,6 +31,8 @@ function Open-HookClient([string]$Executable,[string]$BaseUrl,[ValidateRange(0,1
         Start-Sleep -Milliseconds 200
     }while($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     if($unresolved.Count){throw 'WECHAT_CLIENT_PATH_UNAVAILABLE: WeChat process identity did not become available before the startup deadline.'}
+    if($matching.Count -gt 1){throw 'WECHAT_MULTIPLE_MATCHING_CLIENTS'}
+    if(-not $matching.Count -and $clients.Count){throw 'WECHAT_OTHER_CLIENT_RUNNING: Only another installation was found after waiting for the configured client.'}
     throw 'WECHAT_STARTUP_TIMEOUT: The configured WeChat did not finish loading its core.'
 }
 

@@ -64,7 +64,8 @@ export function taskFailureMessage(output, code, { inline = false } = {}) {
   if (/SERVICE_START_TIMEOUT/.test(output)) return portLabel+'对应的本实例服务未在期限内准备完成。请查看该服务日志，或重启本实例后重试。';
   if (/READER_PORT_UNAVAILABLE/.test(output)) return '读取服务端口已被占用或被 Windows 拒绝。请在连接设置中修改微信读取端口，再启动服务；端口可能被未监听的其他程序占用。';
   if (/port is used by another installation|port is already in use|EADDRINUSE|address already in use/i.test(output)) return '配置端口已被占用。点击“检查占用进程”，核对程序后可选择停止，再重试。';
-  if (/WECHAT_OTHER_CLIENT_RUNNING/.test(output)) return '检测到其他版本的微信正在运行。请先从微信托盘正常退出，再点击“打开微信”启动连接设置中的匹配版本。';
+  if (/WECHAT_OTHER_CLIENT_RUNNING/.test(output)) return '等待超时，只检测到其他目录的微信。请核对连接设置中的匹配微信程序位置，查看微信是否提示启动失败。';
+  if (/WECHAT_MULTIPLE_MATCHING_CLIENTS/.test(output)) return '同一路径下有多个匹配微信主进程。请等待启动完成后重试，或点击“检查占用进程”核对路径。';
   if (/WECHAT_CLIENT_PATH_UNAVAILABLE/.test(output)) return '微信进程路径暂时无法核对。请等待微信完成启动后重试；持续出现时，检查所选程序的权限及占用进程。';
   if (/WECHAT_STARTUP_TIMEOUT/.test(output)) return '已尝试打开匹配微信，但它尚未完成启动。请查看微信窗口是否提示升级或启动失败；确认后再重试。';
   if (/WECHAT_LAUNCH_FAILED/.test(output)) return 'Windows 未能打开所选微信程序。请检查连接设置中的程序路径，并查看下方具体启动错误。';
