@@ -66,14 +66,10 @@ export function createExtensionMarket({ api, modal, toast, escapeHtml: esc, icon
       .querySelectorAll('[data-extension-category]')
       .forEach(button => button.setAttribute('aria-pressed', String(button.dataset.extensionCategory === category)));
   }
-  async function page(catalog, overview) {
+  function page(catalog, overview, status) {
     items = [...(catalog.plugins ?? []), ...catalog.extensions];
     runtimeConnected = !!catalog.runtimeConnected;
-    try {
-      memeStatus = await api('/api/meme-library-status');
-    } catch {
-      memeStatus = { available: false, reason: 'DSH_PLUGIN_UNAVAILABLE' };
-    }
+    memeStatus = status;
     const markup = `<section class="extension-market" aria-label="能力目录"><div class="extension-search-row"><label class="extension-search">${icon('search')}<input id="extension-search" type="search" value="${esc(query)}" placeholder="搜索能力，例如：联网、表情、上下文…" aria-label="搜索能力"></label><select id="extension-status-filter" aria-label="筛选能力状态">${[
       ['all', '全部状态'],
       ['installed', '已具备'],
@@ -89,7 +85,7 @@ export function createExtensionMarket({ api, modal, toast, escapeHtml: esc, icon
   function guide() {
     modal(
       '安装与使用 dsh-meme',
-      `<div class="meme-install-guide"><p class="modal-description">dsh-meme 是独立的 DSH 表情图库插件，由 yyh-001 维护。WeChatAgent 通过它现有的本机接口选图与入库，微信发送仍由本项目确认回执。</p><ol><li><strong>在 DSH 添加插件</strong><p>打开 DSH 侧栏“插件 → 添加插件”，输入下面的包名，按 DSH 提示安装并启用。</p><div class="input-with-button"><input id="meme-package-name" aria-label="插件安装名称" value="dsh-meme" readonly><button class="button" data-copy-meme-name>复制插件名</button></div></li><li><strong>准备图库</strong><p>在 dsh-meme 的“设置 → 表情包”中安装或导入图库，并开启要使用的图库。随后完整退出并重开 DSH，加载当前 WeChatAgent 桥接插件。</p></li><li><strong>启用微信接入</strong><p>进入“表情包 → 来源与搜索”，打开“配置图库接入与聊天范围”，启用接入并选择允许使用的聊天。同时保持这些聊天的“表情发送”开启。</p></li><li><strong>按需开启联网补图</strong><p>在接入配置中开启“允许联网补图”，并为对应聊天打开联网搜索。模型先查询本地图库，没有合适图片时再搜索公开素材、核验并导入。系统会寻找可用素材并核验内容；网站限制或识图失败时继续文字回复，识图可能产生模型消耗。</p></li></ol><div class="notice plain">${icon('info')}<span>选中图片核验后即可准备本次发送；长期收藏最多 50 张，满池新素材等待 DS 筛选，不阻止本次发送。实际送达仍需微信服务器回执。</span></div><p id="meme-connection-check" role="status" aria-live="polite" class="meme-connection-check"></p><div class="button-row"><button class="button" data-action="dsh-open">打开 DSH</button><button class="button" data-meme-check>检查插件连接</button><a class="button" href="https://github.com/yyh-001/dsh-meme" target="_blank" rel="noopener noreferrer">插件项目 ${icon('arrow')}</a></div><p class="subtle space-top">本页提供安装指引，安装确认由 DSH 处理。图库内容受其来源和可用性影响。</p></div>`,
+      `<div class="meme-install-guide"><p class="modal-description">独立的 DSH 表情图库插件，由 yyh-001 维护。</p><ol><li><strong>在 DSH 添加插件</strong><p>打开 DSH“插件 → 添加插件”，输入下方包名安装并启用。</p><div class="input-with-button"><input id="meme-package-name" aria-label="插件安装名称" value="dsh-meme" readonly><button class="button" data-copy-meme-name>复制插件名</button></div></li><li><strong>导入图库</strong><p>在 dsh-meme 设置中启用图库，然后从托盘重开 DSH。</p></li><li><strong>开启接入</strong><p>在“表情包 → 来源与搜索”配置接入并勾选聊天，同时保持表情发送开启。</p></li><li><strong>联网补图（可选）</strong><p>在接入配置中开启“允许联网补图”，并为对应聊天开启联网搜索。</p></li></ol><p id="meme-connection-check" role="status" aria-live="polite" class="meme-connection-check"></p><div class="button-row"><button class="button" data-action="dsh-open">打开 DSH</button><button class="button" data-meme-check>检查连接</button><a class="button" href="https://github.com/yyh-001/dsh-meme" target="_blank" rel="noopener noreferrer">插件项目 ${icon('arrow')}</a></div></div>`,
     );
   }
   document.addEventListener('input', event => {

@@ -7,6 +7,11 @@
 
 @property --motion-angle{syntax:'<angle>';inherits:false;initial-value:0deg}
 @property --motion-spot{syntax:'<percentage>';inherits:false;initial-value:0%}
+/* 高光坐标只影响当前表面，避免移动指针时让整棵子树重新计算样式。 */
+@property --mx{syntax:'<length-percentage>';inherits:false;initial-value:50%}
+@property --my{syntax:'<length-percentage>';inherits:false;initial-value:50%}
+@property --gx{syntax:'<length-percentage>';inherits:false;initial-value:18%}
+@property --gy{syntax:'<length-percentage>';inherits:false;initial-value:-40%}
 
 :root{
   --ease-out:cubic-bezier(.22,1,.36,1);
@@ -82,13 +87,13 @@ body.has-wallpaper .motion-ambient{display:none}
 @keyframes motion-text-swap{from{opacity:0;transform:translateY(5px);filter:blur(2px)}to{opacity:1;transform:none;filter:none}}
 
 /* ---------- 页面切换：标题与内容级联 ---------- */
-.motion-enter{animation:motion-rise .62s var(--ease-out) both;animation-delay:calc(var(--motion-i,0) * 55ms)}
-.motion-soft{animation:motion-soft .34s var(--ease-out) both}
-.page-heading.motion-enter h1{animation:motion-title .7s var(--ease-out) both}
-.page-heading.motion-enter p{animation:motion-title .7s var(--ease-out) .06s both}
-@keyframes motion-rise{from{opacity:0;transform:translateY(18px) scale(.985)}to{opacity:1;transform:none}}
+.motion-enter{animation:motion-rise .22s var(--ease-out) both;animation-delay:calc(var(--motion-i,0) * 18ms)}
+.motion-soft{animation:motion-soft .16s var(--ease-out) both}
+.page-heading.motion-enter h1{animation:motion-title .22s var(--ease-out) both}
+.page-heading.motion-enter p{animation:motion-title .22s var(--ease-out) .02s both}
+@keyframes motion-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes motion-soft{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
-@keyframes motion-title{from{opacity:0;transform:translateY(10px);filter:blur(4px)}to{opacity:1;transform:none;filter:none}}
+@keyframes motion-title{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 
 /* ---------- 卡片：光斑跟随 + 悬停浮起 ---------- */
 .card,body.has-wallpaper .card{background-image:radial-gradient(560px circle at var(--mx,50%) var(--my,50%),color-mix(in srgb,var(--accent) var(--motion-spot),transparent),transparent 46%)}
@@ -134,10 +139,10 @@ body.has-wallpaper .motion-ambient{display:none}
 @keyframes motion-new-row{0%{opacity:0;transform:translateY(-10px);background:var(--accent-soft)}60%{opacity:1;background:var(--accent-soft)}100%{transform:none;background:transparent}}
 
 /* ---------- 按钮：弹性按压 + 涟漪 ---------- */
-:where(.button,.icon-button,.mode-option,.role-item,.chat-picker-item,.segmented button,.workspace-tabs>a,.workspace-tabs>button,.sidebar nav a){position:relative}
+:where(.button,.icon-button,.settings-trigger,.mode-option,.role-item,.chat-picker-item,.segmented button,.workspace-tabs>a,.workspace-tabs>button,.sidebar nav a){position:relative}
 .button{transition:background .2s,border-color .2s,color .2s,box-shadow .3s var(--ease-out),transform .35s var(--ease-spring)}
 .button:hover:not(:disabled){transform:translateY(-1px)}
-.button:active:not(:disabled),.icon-button:active:not(:disabled){transform:scale(.95);transition-duration:.1s}
+.button:active:not(:disabled),.icon-button:active:not(:disabled),.settings-trigger:active:not(:disabled){transform:scale(.97);transition-duration:.1s}
 .button.primary:hover:not(:disabled){box-shadow:0 8px 20px -8px color-mix(in srgb,var(--accent) 75%,transparent)}
 .button svg,.text-link svg{transition:transform .4s var(--ease-spring)}
 .button:hover svg{transform:scale(1.12)}
@@ -145,8 +150,10 @@ body.has-wallpaper .motion-ambient{display:none}
 .icon-button{transition:background .2s,color .2s,transform .35s var(--ease-spring)}
 .icon-button svg{transition:transform .5s var(--ease-spring)}
 #refresh-button:hover:not(.is-refreshing) svg{transform:rotate(-80deg)}
+.settings-trigger svg{transition:transform .5s var(--ease-spring),color .2s}
+#settings-button:hover svg{transform:rotate(45deg)}
 #theme-button:hover svg{transform:rotate(25deg) scale(1.1)}
-#modal-close:hover svg,#job-close:hover svg{transform:rotate(90deg)}
+#modal-close:hover svg,#job-close:hover svg,#settings-dialog-close:hover svg{transform:rotate(90deg)}
 .motion-ripple-host{position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none;z-index:0}
 .motion-ripple{position:absolute;width:var(--size);height:var(--size);left:var(--x);top:var(--y);margin:calc(var(--size) / -2) 0 0 calc(var(--size) / -2);border-radius:50%;background:currentColor;opacity:.16;transform:scale(0);animation:motion-ripple .65s var(--ease-out) forwards}
 @keyframes motion-ripple{to{transform:scale(1);opacity:0}}
@@ -198,9 +205,9 @@ input:not([type=checkbox]):not([type=radio]):not([type=range]):focus-visible,sel
 dialog{opacity:0;transform:translateY(14px) scale(.95);transition:opacity .2s var(--ease-in),transform .22s var(--ease-in),overlay .22s allow-discrete,display .22s allow-discrete}
 dialog[open]{opacity:1;transform:none;transition:opacity .3s var(--ease-out),transform .5s var(--ease-spring),overlay .5s allow-discrete,display .5s allow-discrete}
 @starting-style{dialog[open]{opacity:0;transform:translateY(14px) scale(.95)}}
-dialog::backdrop{background-color:transparent;-webkit-backdrop-filter:blur(0);backdrop-filter:blur(0);transition:background-color .25s,backdrop-filter .25s,-webkit-backdrop-filter .25s,overlay .25s allow-discrete,display .25s allow-discrete}
-dialog[open]::backdrop{background-color:var(--overlay);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
-@starting-style{dialog[open]::backdrop{background-color:transparent;-webkit-backdrop-filter:blur(0);backdrop-filter:blur(0)}}
+dialog::backdrop{background-color:transparent;transition:background-color .18s,overlay .18s allow-discrete,display .18s allow-discrete}
+dialog[open]::backdrop{background-color:var(--overlay)}
+@starting-style{dialog[open]::backdrop{background-color:transparent}}
 #modal-content.motion-swap{animation:motion-soft .35s var(--ease-out)}
 
 /* ---------- 下拉菜单 ---------- */

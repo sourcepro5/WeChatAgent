@@ -84,6 +84,7 @@ add('scripts/persona-categories.mjs');
 add('docs/PERSONA_CATEGORIES.md');
 add('scripts/memory-console.mjs');
 add('scripts/memory-console-worker.mjs');
+add('scripts/annual-report.mjs');
 add('docs/MEMORY_VIEW.md');
 add('docs/FISH_NOTEBOOK.md');
 add('scripts/hook-client-health.ps1');

@@ -16,7 +16,6 @@ const pageKey = () => location.hash.replace(/^#/, '').split(/[/?&]/)[0] || 'over
 const REFRACT = [
   { selector: '.topbar', bezel: 16, scale: 26 },
   { selector: '.sidebar', bezel: 22, scale: 30 },
-  { selector: '#modal', bezel: 24, scale: 34 },
   { selector: '.toast', bezel: 14, scale: 20 },
   { selector: '.save-bar', bezel: 18, scale: 26 },
   { selector: '.job-panel', bezel: 18, scale: 26 },
@@ -34,11 +33,18 @@ function displacementMap(width, height, radius, bezel) {
   const halfW = width / 2,
     halfH = height / 2;
   const r = Math.min(radius, halfW, halfH);
+  // The neutral center has no displacement. Fill it in one pass, then only
+  // evaluate the rounded edge where the glass can change the sampled pixel.
+  const edge = Math.ceil(Math.max(r, bezel));
+  const pixels = new Uint32Array(data.buffer);
+  const neutral = new Uint32Array(new Uint8Array([128, 128, 128, 255]).buffer)[0];
+  pixels.fill(neutral);
   for (let y = 0; y < height; y++) {
     const py = y + 0.5 - halfH,
       ay = Math.abs(py),
       qy = ay - (halfH - r);
     for (let x = 0; x < width; x++) {
+      if (x === edge && width > 2 * edge && y >= edge && y < height - edge) x = width - edge;
       const i = (y * width + x) * 4;
       const px = x + 0.5 - halfW,
         ax = Math.abs(px),
@@ -117,10 +123,8 @@ function installRefraction() {
       yChannelSelector: 'G',
     });
     filter.append(map, displace);
-    defs.append(filter);
     const entry = { el, spec, id, filter, map, size: '', timer: 0 };
     entries.set(el, entry);
-    return entry;
   };
 
   // 尺寸或圆角变化时重新生成贴图（尺寸为 0 表示元素当前隐藏，跳过）
@@ -135,6 +139,8 @@ function installRefraction() {
     entry.size = size;
     attrs(filter, { width, height });
     attrs(map, { width, height, href: displacementMap(width, height, radius, spec.bezel) });
+    // An attached feImage with no source registers an empty resource URL in Electron.
+    if (!filter.isConnected) defs.append(filter);
     el.style.setProperty('--lg-filter', `url(#${entry.id})`);
   };
 
@@ -150,20 +156,23 @@ function installRefraction() {
   for (const spec of REFRACT) {
     const el = document.querySelector(spec.selector);
     if (!el) continue;
-    // 先同步生成一次，避免首帧没有折射；之后的尺寸变化交给 ResizeObserver
-    refreshMap(createFilter(el, spec));
+    // 初次布局结束后由同一个观察者生成贴图，避免在首屏交替读写布局。
+    createFilter(el, spec);
     observer.observe(el);
   }
   reduceTransparency.addEventListener?.('change', () => {
     if (!reduceTransparency.matches) return;
-    for (const { el } of entries.values()) el.style.removeProperty('--lg-filter');
+    for (const { el, timer } of entries.values()) {
+      clearTimeout(timer);
+      el.style.removeProperty('--lg-filter');
+    }
     document.documentElement.classList.remove('lg-refract');
     observer.disconnect();
   });
 }
 
 // ---------- 跟随指针的玻璃高光 + 卡片微倾斜 + 背景视差 ----------
-const GLARE_TARGETS = '.sidebar,.topbar,dialog,.save-bar,.job-panel,.action-menu>div';
+const GLARE_TARGETS = '.sidebar,.topbar,.save-bar,.job-panel,.action-menu>div';
 const TILT_TARGETS = '.metrics>.card,.power-card';
 const TILT_MAX_DEG = 3.2;
 const TILT_VARS = ['--lg-tilt-x', '--lg-tilt-y', '--lg-tilt'];
@@ -174,8 +183,7 @@ function installPointerLight() {
     tilted = null,
     ambient = null;
 
-  const setGlare = (glass, event) => {
-    const rect = glass.getBoundingClientRect();
+  const setGlare = (glass, event, rect) => {
     glass.style.setProperty('--gx', event.clientX - rect.left + 'px');
     glass.style.setProperty('--gy', event.clientY - rect.top + 'px');
   };
@@ -187,15 +195,14 @@ function installPointerLight() {
     ambient.style.setProperty('--py', ((event.clientY / innerHeight) * 2 - 1).toFixed(3));
   };
   // 绕"垂直于指针方向"的轴旋转：指针所在的一角轻轻下沉，离中心越远倾斜越大
-  const setTilt = (card, event) => {
-    const rect = card.getBoundingClientRect();
+  const setTilt = (card, event, rect) => {
     const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     const ny = ((event.clientY - rect.top) / rect.height) * 2 - 1;
     const amount = Math.min(1, Math.hypot(nx, ny));
     card.style.setProperty('--lg-tilt-x', (-ny).toFixed(3));
     card.style.setProperty('--lg-tilt-y', nx.toFixed(3));
     card.style.setProperty('--lg-tilt', (amount * TILT_MAX_DEG).toFixed(2) + 'deg');
-    card.classList.add('lg-tilting');
+    if (card !== tilted) card.classList.add('lg-tilting');
     tilted = card;
   };
   const resetTilt = () => {
@@ -208,16 +215,25 @@ function installPointerLight() {
   const paint = () => {
     frame = 0;
     const event = last;
-    const glass = event.target.closest?.(GLARE_TARGETS);
-    if (glass) setGlare(glass, event);
-    if (reduceMotion.matches) {
-      resetTilt();
-      return;
+    last = null;
+    if (!event?.target.isConnected) return;
+    // Read all geometry before any CSS writes. Spotlight and tilt can use the
+    // same rectangle, including when a pointer crosses cards during a scroll.
+    const card = event.target.closest('.card');
+    const glassTheme = !document.documentElement.hasAttribute('data-ark') && !event.target.closest('dialog');
+    const glass = glassTheme && event.target.closest(GLARE_TARGETS);
+    const cardRect = card?.getBoundingClientRect();
+    const glassRect = glass && glass.getBoundingClientRect();
+    if (card) {
+      card.style.setProperty('--mx', event.clientX - cardRect.left + 'px');
+      card.style.setProperty('--my', event.clientY - cardRect.top + 'px');
     }
-    setParallax(event);
-    const card = event.target.closest?.(TILT_TARGETS) ?? null;
-    if (card !== tilted) resetTilt();
-    if (card) setTilt(card, event);
+    if (glass) setGlare(glass, event, glassRect);
+    if (!glassTheme || reduceMotion.matches) return resetTilt();
+    if (!document.body.classList.contains('has-wallpaper')) setParallax(event);
+    const tilt = card?.matches(TILT_TARGETS) && cardRect.width && cardRect.height ? card : null;
+    if (tilt !== tilted) resetTilt();
+    if (tilt) setTilt(tilt, event, cardRect);
   };
 
   document.addEventListener(
@@ -263,11 +279,13 @@ function liquidMove(el, from, to) {
   const horizontal = Math.abs(dx) >= Math.abs(dy);
   const sx = horizontal ? 1 + stretch : 1 - stretch * 0.45;
   const sy = horizontal ? 1 - stretch * 0.45 : 1 + stretch;
-  const box = (geo, scale = '') => ({
-    transform: `translate(${geo.x}px,${geo.y}px)${scale}`,
-    width: geo.w + 'px',
-    height: geo.h + 'px',
-  });
+  // The final dimensions are set once in placeThumb. Scale around their
+  // center so every animation frame only changes the compositor transform.
+  const box = (geo, stretchX = 1, stretchY = 1) => {
+    const x = geo.x + (geo.w - to.w) / 2;
+    const y = geo.y + (geo.h - to.h) / 2;
+    return { transform: `translate(${x}px,${y}px) scale(${geo.w / to.w * stretchX},${geo.h / to.h * stretchY})` };
+  };
   const lerp = (a, b, t) => a + (b - a) * t;
   const mid = {
     x: lerp(from.x, to.x, 0.58),
@@ -275,33 +293,36 @@ function liquidMove(el, from, to) {
     w: lerp(from.w, to.w, 0.58),
     h: lerp(from.h, to.h, 0.58),
   };
-  el.animate(
+  return el.animate(
     [
       box(from),
-      { ...box(mid, ` scale(${sx},${sy})`), offset: 0.42 },
-      { ...box(to, ` scale(${1 - (sx - 1) * 0.3},${1 - (sy - 1) * 0.3})`), offset: 0.74 },
+      { ...box(mid, sx, sy), offset: 0.42 },
+      { ...box(to, 1 - (sx - 1) * 0.3, 1 - (sy - 1) * 0.3), offset: 0.74 },
       box(to),
     ],
-    { duration: 620, easing: 'cubic-bezier(.3,.8,.25,1)' },
+    { duration: 370, easing: 'cubic-bezier(.3,.8,.25,1)' },
   );
 }
 
 function thumbKey(container, group) {
   const label = container.getAttribute('aria-label');
-  const index = [...document.querySelectorAll(group.selector)].indexOf(container);
-  return `${pageKey()}|${group.selector}|${label || index}`;
+  const identity = label || [...document.querySelectorAll(group.selector)].indexOf(container);
+  return `${pageKey()}|${group.selector}|${identity}`;
 }
 
 // animate=false 用于尺寸变化后的重新对齐：只更新位置，不播放流动动画
 function placeThumb(container, { animate = true } = {}) {
   const state = thumbStates.get(container);
   const active = container.querySelector(state.group.active);
-  if (!active?.offsetWidth) {
+  if (!active?.offsetWidth || !active.offsetHeight) {
+    state.animation?.cancel();
     if (state.thumb) state.thumb.hidden = true;
     container.classList.remove('lg-has-thumb');
     state.geo = null;
     return;
   }
+  const to = measure(active);
+  if (state.thumb && state.geo && sameGeo(state.geo, to)) return;
   if (!state.thumb) {
     state.thumb = document.createElement('span');
     state.thumb.className = 'lg-thumb';
@@ -310,13 +331,13 @@ function placeThumb(container, { animate = true } = {}) {
   }
   const { thumb } = state;
   const from = animate ? state.geo : null;
-  const to = measure(active);
   thumb.hidden = false;
   thumb.style.setProperty('transform', `translate(${to.x}px,${to.y}px)`);
   thumb.style.setProperty('width', to.w + 'px');
   thumb.style.setProperty('height', to.h + 'px');
   container.classList.add('lg-has-thumb');
-  if (from && !sameGeo(from, to) && !reduceMotion.matches) liquidMove(thumb, from, to);
+  state.animation?.cancel();
+  if (from && !sameGeo(from, to) && !reduceMotion.matches) state.animation = liquidMove(thumb, from, to);
   state.geo = to;
   thumbMemory.set(state.key, to);
 }
@@ -339,98 +360,27 @@ function adoptThumbContainer(container, group) {
 }
 
 function installThumbs() {
-  const body = document.querySelector('#page-body');
-  if (!body) return;
+  const roots = [document.querySelector('#page-body'), document.querySelector('#settings-dialog-body')].filter(Boolean);
+  if (!roots.length) return;
   // 只接管新出现的控件；已接管的控件由各自的观察者负责更新
-  const adoptNew = () => {
-    for (const group of THUMB_GROUPS) {
-      for (const container of body.querySelectorAll(group.selector)) {
-        if (!thumbStates.has(container)) adoptThumbContainer(container, group);
+  for (const root of roots) {
+    const adoptNew = node => {
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      for (const group of THUMB_GROUPS) {
+        if (node.matches(group.selector) && !thumbStates.has(node)) adoptThumbContainer(node, group);
+        for (const container of node.querySelectorAll(group.selector)) {
+          if (!thumbStates.has(container)) adoptThumbContainer(container, group);
+        }
       }
-    }
-  };
-  // MutationObserver 已把同一任务内的所有变更合并为一次回调，无需再用 requestAnimationFrame 节流；
-  // 且 rAF 在窗口隐藏（如收起到托盘）时不会执行，会让滑块迟迟不出现。
-  new MutationObserver(adoptNew).observe(body, { childList: true, subtree: true });
-  adoptNew();
-}
-
-// ---------- 自定义背景图：在滚动条下方接续绘制 ----------
-// 背景图层 #app-background 是固定定位元素，只覆盖视口（不含滚动条那一列），那一列会露出底色竖条。
-// Chromium 不会在滚动条样式里加载 url() 图片（渐变可以），所以这里按图层的 cover + center 布局，
-// 用 canvas 取出图片在窗口右边缘处、从上到下的颜色，写成一条竖向渐变（--lg-wall-strip），
-// 由 liquid-glass.css 画在滚动条底下；--lg-wall-alpha 用于还原背景强度（图层透明度）。
-const WALL_STRIP_BANDS = 48;
-
-function wallpaperStrip(image, viewportWidth, viewportHeight, scrollbarWidth) {
-  const { naturalWidth: imageWidth, naturalHeight: imageHeight } = image;
-  const scale = Math.max(viewportWidth / imageWidth, viewportHeight / imageHeight);
-  const left = (viewportWidth - imageWidth * scale) / 2,
-    top = (viewportHeight - imageHeight * scale) / 2;
-  // 滚动条那一列对应的图片区域；图片恰好按宽度铺满时右侧没有剩余，退而取最右侧的一窄条
-  const sliceWidth = Math.max(1, scrollbarWidth / scale);
-  const x0 = Math.min((viewportWidth - left) / scale, imageWidth - sliceWidth);
-  const y0 = Math.max(0, -top / scale),
-    y1 = Math.min(imageHeight, (viewportHeight - top) / scale);
-  const canvas = document.createElement('canvas');
-  canvas.width = 1;
-  canvas.height = WALL_STRIP_BANDS;
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(image, x0, y0, sliceWidth, y1 - y0, 0, 0, 1, WALL_STRIP_BANDS);
-  const pixels = context.getImageData(0, 0, 1, WALL_STRIP_BANDS).data;
-  const stops = [];
-  for (let band = 0; band < WALL_STRIP_BANDS; band++) {
-    const [r, g, b] = pixels.subarray(band * 4, band * 4 + 3);
-    stops.push(`rgb(${r} ${g} ${b}) ${(((band + 0.5) / WALL_STRIP_BANDS) * 100).toFixed(2)}%`);
+    };
+    // 计数器、状态标签等局部刷新无需重新遍历整个页面。
+    new MutationObserver(records => {
+      for (const record of records)
+        for (const node of record.addedNodes)
+          if (node.isConnected) adoptNew(node);
+    }).observe(root, { childList: true, subtree: true });
+    adoptNew(root);
   }
-  return `linear-gradient(${stops.join(',')})`;
-}
-
-function installWallpaperUnderScrollbar() {
-  const layer = document.getElementById('app-background');
-  if (!layer) return;
-  const root = document.documentElement;
-  const written = new Map();
-  const setVar = (name, value) => {
-    if (written.get(name) === value) return; // 避免重复写入根元素导致整页样式重算
-    written.set(name, value);
-    if (value === null) root.style.removeProperty(name);
-    else root.style.setProperty(name, value);
-  };
-  let source = '',
-    image = null;
-
-  const update = () => {
-    const url = document.body.classList.contains('has-wallpaper') ? layer.style.backgroundImage : '';
-    if (!url) {
-      setVar('--lg-wall-strip', null);
-      setVar('--lg-wall-alpha', null);
-      source = '';
-      image = null;
-      return;
-    }
-    if (url !== source) {
-      // 新图片：等它解码完成后再取色
-      source = url;
-      image = new Image();
-      image.onload = update;
-      image.src = url.replace(/^url\(["']?/, '').replace(/["']?\)$/, '');
-    }
-    setVar('--lg-wall-alpha', layer.style.opacity || '1');
-    if (!image?.naturalWidth) return;
-    const width = root.clientWidth; // 图层宽度：视口去掉滚动条
-    const scrollbar = innerWidth - width;
-    if (scrollbar <= 0) return; // 页面没有滚动条，无需接续
-    setVar('--lg-wall-strip', wallpaperStrip(image, width, innerHeight, scrollbar));
-  };
-
-  new MutationObserver(update).observe(layer, { attributes: true, attributeFilter: ['style'] });
-  new MutationObserver(update).observe(document.body, { attributes: true, attributeFilter: ['class'] });
-  // 窗口尺寸变化、滚动条出现或消失（页面高度变化）都会改变 clientWidth
-  new ResizeObserver(update).observe(root);
-  addEventListener('resize', update);
-  update();
 }
 
 // ---------- 启动 ----------
@@ -438,7 +388,6 @@ function init() {
   installRefraction();
   installPointerLight();
   installThumbs();
-  installWallpaperUnderScrollbar();
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
 else init();

@@ -189,12 +189,11 @@ export function createInputVoiceUI({ api, toast, confirmAction, escapeHtml }) {
     const rows = view.diagnosis ? inputVoiceRows(view.diagnosis) : [];
     const table = rows.length ? `<div class="table-wrap"><table><thead><tr><th>项目</th><th>当前</th><th>状态</th><th>处理办法</th></tr></thead><tbody>${rows.map(item =>
       `<tr><td>${escapeHtml(item.label)}</td><td>${escapeHtml(item.value)}</td><td>${tag(item.state)}</td><td>${escapeHtml(item.remedy)}</td></tr>`).join('')}</tbody></table></div>`
-      : `<p class="subtle">${view.loading ? '正在检查…' : '点“检查录音配置”查看各项状态。检查只读取设备和窗口信息，不播放声音，也不发送消息。'}</p>`;
+      : `<p class="subtle">${view.loading ? '正在检查…' : '点“检查录音配置”查看各项状态。'}</p>`;
     return `${view.error ? `<p class="notice error-notice" role="alert"><span>${escapeHtml(view.error)}</span></p>` : ''}${table}
       <div class="button-row"><button class="button" data-input-voice="diagnose" ${view.loading ? 'disabled' : ''}>检查录音配置</button><button class="button" data-input-voice="check" ${view.checking ? 'disabled' : ''}>${view.checking ? '正在自检…' : '音频自检（不发送）'}</button><button class="button" data-input-voice="trial" ${view.sending ? 'disabled' : ''}>${view.sending ? '正在试发…' : '试发到文件传输助手…'}</button></div>
       ${line(view.check, 'input-voice-check')}${line(view.trial, 'input-voice-trial')}
-      <p class="subtle">音频自检只验证虚拟音频线本身：向 CABLE Input 播放一段测试音并从 CABLE Output 录回来，不经过微信，也不说明微信用的是哪个麦克风。试发会把微信切到前台、按住右 Alt 录音，并向文件传输助手发出一条真实语音，需要你确认后才执行；回执和播放内容对上，“微信录音输入”才变为已验证。</p>
-      <p class="subtle">给微信单独选了 CABLE Output 之后，微信里你自己按住说话发的语音和语音通话也会用它，对方会听不到你。需要用实体麦克风时，在音量合成器里把微信的输入设备改回“默认”（之后要重新试发验证）。</p>`;
+      <p class="subtle">音频自检仅验证虚拟音频线；试发通过后“微信录音输入”才变为已验证。如需手动语音通话，请先在音量合成器将微信输入改回默认。</p>`;
   }
   const paint = () => { const panel = document.getElementById('input-voice-panel'); if (panel) panel.innerHTML = body(); };
   const failed = error => { view.error = error?.message ?? '操作失败。'; };

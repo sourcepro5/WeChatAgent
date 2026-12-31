@@ -156,7 +156,7 @@ export function createPluginUI({
     if (catalog.pluginError)
       return `<p class="inline-error" role="alert">${esc(catalog.pluginError)} 内置能力继续可用。</p>`;
     return catalog.canInstallZip
-      ? `<section class="plugin-install-entry" id="plugin-install-entry" aria-label="安装 WeChatAgent 插件"><div><strong>${icon('plug')} 把新功能放进来</strong><p>拖入 ZIP 插件，或选择文件安装。安装后可单独选择聊天与权限。</p></div><div class="plugin-install-actions"><button class="button primary" data-plugin-install>安装 ZIP 插件</button><a class="text-link" href="/plugin-api.md" download="WeChatAgent-plugin-api-v2.md" aria-label="下载插件开发规范 Markdown">开发规范</a><a class="text-link" href="/plugin-example.zip" download="chat-notes-1.1.0.zip">示例 ZIP</a></div></section>`
+      ? `<section class="plugin-install-entry" id="plugin-install-entry" aria-label="安装 WeChatAgent 插件"><div><strong>${icon('plug')} 安装插件</strong><p>拖入或选择 ZIP 插件包。</p></div><div class="plugin-install-actions"><button class="button primary" data-plugin-install>安装 ZIP 插件</button><a class="text-link" href="/plugin-api.md" download="WeChatAgent-plugin-api-v2.md" aria-label="下载插件开发规范 Markdown">开发规范</a><a class="text-link" href="/plugin-example.zip" download="chat-notes-1.1.0.zip">示例 ZIP</a></div></section>`
       : '';
   }
   const error = message => {
@@ -172,7 +172,7 @@ export function createPluginUI({
     let installView;
     modal(
       '安装 WeChatAgent 插件',
-      `<div id="plugin-install-view"><p class="modal-description">适用于遵循 WeChatAgent API v2 的插件。DSH 插件仍在 DSH 中安装。</p><label class="plugin-dropzone" id="plugin-dropzone" for="plugin-zip"><strong>将一个 ZIP 文件拖到这里</strong><span>或点击选择文件 · 最多 8 MiB</span><input id="plugin-zip" type="file" accept=".zip,application/zip" aria-label="选择 ZIP 插件"></label><div id="plugin-install-preview" aria-live="polite"></div><p id="plugin-install-error" class="inline-error" role="alert"></p><div class="modal-actions"><button class="button" data-close>取消</button><button class="button primary" id="plugin-install-confirm" disabled>确认安装</button></div></div>`,
+      `<div id="plugin-install-view"><p class="modal-description">支持 WeChatAgent API v2 插件包。</p><label class="plugin-dropzone" id="plugin-dropzone" for="plugin-zip"><strong>拖入 ZIP 文件</strong><span>或点击选择 · 最大 8 MiB</span><input id="plugin-zip" type="file" accept=".zip,application/zip" aria-label="选择 ZIP 插件"></label><div id="plugin-install-preview" aria-live="polite"></div><p id="plugin-install-error" class="inline-error" role="alert"></p><div class="modal-actions"><button class="button" data-close>取消</button><button class="button primary" id="plugin-install-confirm" disabled>确认安装</button></div></div>`,
       {
         onClose: () => {
           sequence++;
@@ -241,7 +241,7 @@ export function createPluginUI({
       }
       ticket = result.ticket;
       preview.dataset.revision = result.revision;
-      preview.innerHTML = `<section class="plugin-preview"><h3>${esc(result.plugin.name)} <small>v${esc(result.plugin.version)}</small></h3><p>${esc(result.plugin.description)}</p><small>${esc(result.plugin.id)} · ${result.files} 个文件 · ${Math.ceil(result.bytes / 1024)} KiB</small><h4>申请的能力</h4><ul>${result.plugin.permissions.length ? result.plugin.permissions.map(value => `<li>${esc(permissions[value])}</li>`).join('') : '<li>不申请额外宿主权限</li>'}</ul>${result.compatibility?.compatible === false ? `<p class="inline-error">${esc(result.compatibility.reason)}</p>` : ''}${result.hasPages ? '<p class="subtle">包含插件自己的页面：页面在隔离环境中显示，只能读写本插件设置并调用本插件动作。</p>' : ''}<p class="subtle">安装阶段不会运行代码。插件启用后会执行本地 JavaScript，请只启用信任的来源。</p>${result.installedVersion ? `<label class="extension-option"><input id="plugin-replace" type="checkbox">更新已有 v${esc(result.installedVersion)}，保留数据并归档旧代码；更新后需重新启用。</label>` : ''}</section>`;
+      preview.innerHTML = `<section class="plugin-preview"><h3>${esc(result.plugin.name)} <small>v${esc(result.plugin.version)}</small></h3><p>${esc(result.plugin.description)}</p><small>${esc(result.plugin.id)} · ${result.files} 个文件 · ${Math.ceil(result.bytes / 1024)} KiB</small><h4>申请权限</h4><ul>${result.plugin.permissions.length ? result.plugin.permissions.map(value => `<li>${esc(permissions[value])}</li>`).join('') : '<li>无额外权限</li>'}</ul>${result.compatibility?.compatible === false ? `<p class="inline-error">${esc(result.compatibility.reason)}</p>` : ''}<p class="subtle">请仅启用信任来源的插件。</p>${result.installedVersion ? `<label class="extension-option"><input id="plugin-replace" type="checkbox">覆盖已有 v${esc(result.installedVersion)}（保留数据，更新后需重新启用）</label>` : ''}</section>`;
       button.textContent = result.installedVersion ? '确认更新' : '确认安装';
       button.disabled = false;
     } catch (cause) {

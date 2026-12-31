@@ -83,18 +83,18 @@
    console.css 的各断点会单独设置这些元素的宽度与偏移；这里统一改为读取令牌，
    因此每条规则只写一次，断点只需在第 1 节改变令牌。
    ========================================================================== */
-html{scroll-padding-top:calc(var(--lg-topbar-h) + var(--lg-gap) * 2)}  /* 锚点与聚焦滚动时不被粘性顶栏遮住 */
+html{scroll-padding-top:calc(var(--lg-topbar-h) + var(--lg-gap) * 2)}
 body{background:var(--lg-bg)}
 
 /* 侧边栏：四周留出间距的悬浮面板 */
 .sidebar{inset:var(--lg-gap) auto var(--lg-gap) var(--lg-gap);width:var(--lg-side);border-radius:var(--lg-radius);padding:22px 10px 16px}
 
-/* 工作区：用内边距（而非顶栏外边距）留出顶部间距。
-   外边距会穿透 .workspace 向外折叠，使页面总高度比窗口多出一个间距、始终出现滚动条。 */
+/* 工作区：固定在视口内，仅顶栏下方的内容容器滚动，确保背景图与顶栏贴满窗口右边缘。 */
 .workspace{margin-left:var(--lg-content-left);padding-top:var(--lg-gap)}
+.workspace-scroll{scroll-padding-top:var(--lg-gap)}
 
-/* 顶栏：粘性悬浮条，滚动时内容从玻璃下方经过 */
-.topbar{position:sticky;top:var(--lg-gap);z-index:25;height:var(--lg-topbar-h);margin:0 var(--lg-gap);padding:0 12px 0 20px;border-radius:18px}
+/* 顶栏：悬浮玻璃条，固定位于内容滚动区上方 */
+.topbar{position:relative;z-index:25;flex-shrink:0;height:var(--lg-topbar-h);margin:0 var(--lg-gap);padding:0 12px 0 20px;border-radius:18px}
 
 /* 保存栏与主内容区左右对齐 */
 .save-bar{left:calc(var(--lg-content-left) + var(--lg-content-pad));right:var(--lg-content-pad);bottom:calc(var(--lg-gap) + 6px)}
@@ -116,6 +116,10 @@ body{background:var(--lg-bg)}
    ========================================================================== */
 ::selection{background:color-mix(in srgb,var(--accent) 26%,transparent)}
 .motion-ambient{transform:translate3d(calc(var(--px,0) * -18px),calc(var(--py,0) * -12px),0);transition:transform 1.4s var(--ease-out)}
+body:has(dialog[open]) .motion-ambient>i{animation-play-state:paused}
+/* 弹窗内的滚动独立绘制。下层的状态指示保持当前相位，关闭时继续。 */
+body:has(dialog[open]) .workspace .service-node::after,
+body:has(dialog[open]) .workspace .dot::after{animation-play-state:paused}
 .motion-ambient>i{width:62vmax;height:62vmax}
 .motion-ambient>i:nth-child(1){left:-16vmax;top:-24vmax;background:radial-gradient(circle,color-mix(in srgb,var(--accent) 46%,transparent),transparent 62%)}
 .motion-ambient>i:nth-child(2){right:-20vmax;top:6vh;background:radial-gradient(circle,rgb(86 176 152/.4),transparent 60%)}
@@ -152,8 +156,13 @@ body{background:var(--lg-bg)}
 
 /* 自定义背景图：appearance.css 用 background 简写覆盖了以上材质，这里还原 */
 body.has-wallpaper .sidebar,body.has-wallpaper .topbar{background-color:var(--lg-tint);background-image:var(--lg-glass-image);-webkit-backdrop-filter:blur(var(--lg-blur)) saturate(var(--lg-sat));backdrop-filter:var(--lg-backdrop)}
-body.has-wallpaper .card{background-color:var(--lg-card);-webkit-backdrop-filter:blur(20px) saturate(170%);backdrop-filter:blur(20px) saturate(170%)}
-body.has-wallpaper .page-heading{border-color:var(--lg-line-soft);border-radius:18px;background:var(--lg-tint);-webkit-backdrop-filter:blur(16px) saturate(170%);backdrop-filter:blur(16px) saturate(170%);box-shadow:var(--lg-drop-sm),var(--lg-inner)}
+/* 只在弹窗遮挡主界面时，底层玻璃保留磨砂与高光，省去逐帧的位移采样。 */
+html.lg-refract:not([data-ark]) body:has(dialog[open]) :is(.topbar,.sidebar){
+  backdrop-filter:blur(6px) saturate(var(--lg-sat))
+}
+/* 固定壁纸上的卡片只做颜色合成，滚动时无需逐张重算背景模糊。 */
+body.has-wallpaper .card{background-color:color-mix(in srgb,var(--lg-card) 44%,var(--lg-solid));-webkit-backdrop-filter:none;backdrop-filter:none}
+body.has-wallpaper .page-heading{border-color:var(--lg-line-soft);border-radius:18px;background:var(--lg-tint-strong);box-shadow:var(--lg-drop-sm),var(--lg-inner)}
 
 /* ==========================================================================
    5. 组件
@@ -167,9 +176,11 @@ body.has-wallpaper .page-heading{border-color:var(--lg-line-soft);border-radius:
 .sidebar nav a{border-radius:13px;padding:0 12px}
 .sidebar nav a:hover{background:var(--lg-fill)}
 .nav-count{background:var(--lg-fill);box-shadow:inset 0 0 0 1px var(--lg-line-soft);border-radius:999px;padding:2px 7px}
-.sidebar-bottom{padding:18px 12px 0}
-.sidebar-bottom .link-button{display:block;font-size:11px;margin-top:10px;transition:color .2s}
-.sidebar-bottom .link-button:hover{color:var(--accent-text)}
+.sidebar-bottom{padding:12px 4px 0;border-top-color:var(--lg-hair)}
+.sidebar-bottom .version-check:hover{background:var(--lg-fill);color:var(--accent-text)}
+.sidebar-bottom .settings-trigger,.sidebar-bottom .quit-trigger{background:var(--lg-fill);border-color:var(--lg-line-soft)}
+.sidebar-bottom .settings-trigger:hover{background:var(--lg-tint-strong);border-color:var(--lg-line)}
+.sidebar-bottom .quit-trigger:hover{background:var(--error-soft);border-color:color-mix(in srgb,var(--error) 40%,transparent);color:var(--error)}
 
 /* 导航选中：液态玻璃滑块（位移与形变由 motion.js 的 jelly() 驱动，这里只负责材质） */
 .motion-nav-indicator{border-radius:13px;transform-origin:50% 50%;
@@ -183,25 +194,6 @@ body.has-wallpaper .page-heading{border-color:var(--lg-line-soft);border-radius:
 .desktop-mode .topbar{--lg-rim-angle:200deg}
 /* 桌面应用：用一条细分隔线把控制台操作与系统窗口按钮分开，样式同 .topbar-divider */
 .desktop-mode .topbar-actions::after{content:'';width:1px;height:20px;margin-left:8px;background:var(--lg-hair)}
-/* 桌面应用：页面滚动条那一列位于顶栏右侧、系统关闭键下方。
-   滚动轨道从顶栏下方开始（滑块不再与关闭键重叠），轨道上方那一截着与顶栏相同的玻璃色，让顶栏视觉上延伸到窗口边缘。
-   注意：html 为 overflow:visible 时，窗口滚动条的样式取自 body 而不是 html，因此这些规则都写在 body 上。 */
-body.desktop-mode::-webkit-scrollbar{background:linear-gradient(var(--lg-tint) 0 56px,transparent 56px)}
-body.desktop-mode::-webkit-scrollbar-track{margin-top:56px}
-
-/* 自定义背景图：滚动条那一列在视口之外，固定定位的背景图层盖不到，会露出一条底色竖条。
-   liquid-glass.js 从背景图在窗口右边缘处取色，生成竖向渐变 --lg-wall-strip 画在滚动条底下
-   （只需 11px 宽的一列，不必把整张可达 20 MB 的图片再挂到根元素上）；--lg-wall-veil 按图层透明度叠回底色，还原背景强度。 */
-html{--lg-wall-veil:color-mix(in srgb,var(--lg-bg) calc((1 - var(--lg-wall-alpha,1)) * 100%),transparent)}
-body.has-wallpaper::-webkit-scrollbar{background:
-  linear-gradient(var(--lg-wall-veil),var(--lg-wall-veil)) 0 0/100% 100% no-repeat,
-  var(--lg-wall-strip,none) 0 0/100% 100% no-repeat,
-  var(--lg-bg)}
-body.desktop-mode.has-wallpaper::-webkit-scrollbar{background:
-  linear-gradient(var(--lg-tint) 0 56px,transparent 56px) 0 0/100% 100% no-repeat,
-  linear-gradient(var(--lg-wall-veil),var(--lg-wall-veil)) 0 0/100% 100% no-repeat,
-  var(--lg-wall-strip,none) 0 0/100% 100% no-repeat,
-  var(--lg-bg)}
 .topbar-actions{gap:6px}
 .connection-label{padding:6px 12px;border-radius:999px;background:var(--lg-fill);box-shadow:inset 0 0 0 1px var(--lg-line-soft);transition:background .25s,color .25s,box-shadow .3s}
 .connection-label:hover{background:var(--lg-fill-hover);box-shadow:inset 0 0 0 1px var(--lg-line),var(--lg-drop-xs)}
@@ -241,7 +233,7 @@ tbody tr:hover{background:var(--lg-fill)}
 
 /* ---------- 标题：入场时一道光掠过 ---------- */
 #page-title{background:linear-gradient(100deg,var(--text) 0 42%,var(--accent) 50%,var(--text) 58% 100%) 0 0/260% 100%;-webkit-background-clip:text;background-clip:text;color:transparent}
-.page-heading.motion-enter h1{animation:motion-title .7s var(--ease-out) both,lg-title-sheen 1.5s var(--ease-out) .18s both}
+.page-heading.motion-enter h1{animation:motion-title .22s var(--ease-out) both,lg-title-sheen .48s var(--ease-out) both}
 @keyframes lg-title-sheen{from{background-position:100% 0}to{background-position:0 0}}
 
 /* ---------- 按钮：玻璃质感 + 悬停掠光 ----------
@@ -299,7 +291,7 @@ tbody tr:hover{background:var(--lg-fill)}
 .segmented button.selected{background:var(--lg-fill-hover);box-shadow:var(--lg-drop-xs),inset 0 1px 0 rgb(255 255 255/.9)}
 .workspace-tabs{border-bottom-color:var(--lg-hair)}
 .workspace-tabs>a,.workspace-tabs>button{border-radius:12px;position:relative;z-index:1}
-.lg-thumb{position:absolute;left:0;top:0;z-index:0;pointer-events:none;border-radius:10px;transform-origin:50% 50%;will-change:transform,width}
+.lg-thumb{position:absolute;left:0;top:0;z-index:0;pointer-events:none;border-radius:10px;transform-origin:50% 50%}
 .segmented>.lg-thumb{background:linear-gradient(180deg,rgb(255 255 255/.95),rgb(255 255 255/.7));box-shadow:var(--lg-drop-xs),inset 0 1px 0 #fff,inset 0 0 0 1px rgb(255 255 255/.6)}
 .workspace-tabs>.lg-thumb{border-radius:12px;background:linear-gradient(180deg,rgb(255 255 255/.7),rgb(255 255 255/.3)),var(--accent-soft);box-shadow:var(--lg-drop-xs),inset 0 1px 0 rgb(255 255 255/.9),inset 0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent)}
 :root[data-theme=dark] .segmented>.lg-thumb{background:linear-gradient(180deg,rgb(255 255 255/.16),rgb(255 255 255/.08));box-shadow:var(--lg-drop-xs),inset 0 1px 0 rgb(255 255 255/.18)}
@@ -328,9 +320,19 @@ input:not([type=checkbox]):not([type=radio]):not([type=range]):hover,select:hove
 :root[data-theme=dark] .notice{box-shadow:var(--lg-drop-xs),inset 0 1px 0 rgb(255 255 255/.06)}
 
 /* ---------- 弹窗：厚玻璃 ---------- */
-dialog{--lg-blur:30px;--lg-glare-size:620px;background-color:var(--lg-tint-strong);border:1px solid var(--lg-line);border-radius:26px;box-shadow:0 46px 90px -34px rgb(16 40 28/.5),0 10px 24px -12px rgb(16 40 28/.2),var(--lg-inner)}
+dialog{background-color:var(--lg-solid);border:1px solid var(--lg-line);border-radius:26px;box-shadow:0 46px 90px -34px rgb(16 40 28/.5),0 10px 24px -12px rgb(16 40 28/.2),var(--lg-inner)}
 :root[data-theme=dark] dialog{box-shadow:0 46px 90px -30px rgb(0 0 0/.8),var(--lg-inner)}
-dialog[open]::backdrop{background-color:color-mix(in srgb,var(--overlay) 70%,transparent);-webkit-backdrop-filter:blur(10px) saturate(140%);backdrop-filter:blur(10px) saturate(140%)}
+dialog,dialog .notice{-webkit-backdrop-filter:none;backdrop-filter:none}
+dialog[open]::backdrop{background-color:var(--overlay)}
+.settings-trigger{background-color:var(--lg-fill);border-color:var(--lg-line);box-shadow:var(--lg-drop-xs),inset 0 1px 0 rgb(255 255 255/.8)}
+.settings-trigger:hover{background-color:var(--lg-fill-hover);box-shadow:var(--lg-drop-sm),inset 0 1px 0 rgb(255 255 255/.95)}
+.settings-trigger[aria-expanded=true]{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 55%,transparent)}
+:root[data-theme=dark] .settings-trigger{box-shadow:var(--lg-drop-xs),inset 0 1px 0 rgb(255 255 255/.08)}
+.settings-dialog-header,.settings-dialog-footer{border-color:var(--lg-hair)}
+.settings-dialog-body,.chat-picker-list{scrollbar-gutter:stable}
+.settings-dialog[open] .settings-dialog-body{transform:translateZ(0);will-change:scroll-position}
+.dashboard-grid{transform:translateZ(0)}
+.settings-dialog-footer{background:color-mix(in srgb,var(--lg-solid) 86%,transparent);border-top-color:color-mix(in srgb,var(--accent) 35%,var(--lg-line-soft))}
 
 /* ---------- 下拉菜单 ---------- */
 .action-menu>div{border-radius:16px;padding:6px;--lg-glare-size:240px}
@@ -351,6 +353,9 @@ dialog[open]::backdrop{background-color:color-mix(in srgb,var(--overlay) 70%,tra
 .job-panel{border-radius:20px;--lg-glare-size:420px}
 
 /* ---------- 滚动条 ---------- */
+@supports (-moz-appearance:none){
+  .workspace-scroll,.settings-dialog-body,.chat-picker-list,.sidebar>nav{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--muted) 42%,transparent) transparent}
+}
 ::-webkit-scrollbar{width:11px;height:11px}
 ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
 ::-webkit-scrollbar-thumb{background-color:color-mix(in srgb,var(--muted) 34%,transparent);border:3px solid transparent;border-radius:11px;background-clip:content-box}

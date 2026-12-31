@@ -28,7 +28,10 @@ const { pathToFileURL } = require('node:url');
   const sdk = await mod('dsh-llm');
   const toolSdk = await mod('dsh-tools');
   const plugin = path.join(project, 'packages/dsh-social-bridge-plugin');
-  assert.equal(boot.evaluatePluginCompatibility(JSON.parse(fs.readFileSync(path.join(plugin, 'package.json'))), {}, actualVersion), undefined);
+  const pluginManifest = JSON.parse(fs.readFileSync(path.join(plugin, 'package.json')));
+  for (const compatibleVersion of [actualVersion, '0.2.0-rc.2', '0.3.0-rc.1', '0.3.0-rc.2', '0.4.0-rc.1', '0.4.0-rc.2']) {
+    assert.equal(boot.evaluatePluginCompatibility(pluginManifest, {}, compatibleVersion), undefined, `plugin manifest must remain compatible with DSH ${compatibleVersion}`);
+  }
   const persona = '你是用于兼容验收的测试助手，只回复 SILENT。';
   fs.writeFileSync(path.join(fixture, 'state/bridge-config.json'), JSON.stringify({role:persona, persona_name:'测试人格', roles:{}}));
   const token = crypto.randomBytes(24).toString('hex');
@@ -38,6 +41,7 @@ const { pathToFileURL } = require('node:url');
   const port = portProbe.address().port; await new Promise(resolve => portProbe.close(resolve));
   const splitSessionStore = fs.existsSync(path.join(base, 'dsh-session-store/package.json'));
   const nativeToolRegistry = fs.existsSync(path.join(base, 'dsh-tool-registry-native/package.json'));
+  const hasWebService = fs.existsSync(path.join(base, 'dsh-web/package.json'));
   const sessionStore = splitSessionStore ? 'dsh-session-store' : 'dsh-session';
   const rows = ['dsh-llm',sessionStore,'dsh-session-projection','dsh-system-prompt','dsh-tools','dsh-agent','dsh-agent-loop','dsh-session-title'].map((name, i) => ({id:'core-'+i, name:'@deepseek-ai/'+name, config:{}}));
   rows[3].config={personaPrefix:''};
@@ -49,6 +53,7 @@ const { pathToFileURL } = require('node:url');
   if (nativeToolRegistry) {
     rows.push({id:'native-tool-registry',name:'@deepseek-ai/dsh-tool-registry-native'});
   }
+  if (hasWebService) rows.push({id:'web',name:'@deepseek-ai/dsh-web'});
   rows.push({id:'storage',name:'@deepseek-ai/dsh-storage'});
   rows.push({id:'storage-json',name:'@deepseek-ai/dsh-storage-json',config:{root:path.join(home,'storage')}});
   rows.push({id:'storage-domain',name:'@deepseek-ai/dsh-storage-domain',config:{backend:'json'}});
@@ -407,7 +412,35 @@ const { pathToFileURL } = require('node:url');
       assert(ctx.agents.get(first.sessionId).session.snapshotEvents().some(e=>e.data.source?.socialDisplayOnly&&JSON.stringify(e.data).includes('COLD_ARCHIVE_OLD_')));
       console.log(JSON.stringify({coldWakeIndependentNoHistory:true,coldWakeImagePreserved:true,coldWakeNoClassifierCalls:true,coldWakeActiveWindowRestored:true,coldWakeHistoryToolLoop:true,coldWakeVisibleArchivePreserved:true}));
     }
-    const result={dshVersion:actualVersion,realRuntime:true,coldWakeIndependentNoHistory:true,coldWakeHistoryToolLoop:true,coldWakeActiveWindowRestored:true,freshPrefetchAfterStableWindow:true,prefetchImagePreserved:true,continuousTranscript:true,perTurnRecentWindow:true,displayOnlyExcludedFromInput:true,oldSummaryNotInInput:true,historyLookupActualToolLoop:true,toolResultsTurnScoped:true,formatRepairRetainsCurrentInteraction:true,windowStableBeyondThreshold:true,windowPersistedResume:true,boundedSessionRotation:true,boundedSummaryCheckpoint:true,boundedRecentRaw:true,boundedRestartResume:true,boundedOriginalPreserved:true,boundedCacheNoExtraCall:true,model:'offline fixture adapter',workspaceCreation:true,workspaceHistoryMove:true,workspaceMoveNoModelCall:true,workspaceMovePersistedResume:true,workspaceOriginalArchived:true,sessionCreation:true,followup:true,persistedResume:true,emptySessionExtensionAdmission:true,extensionSessionPersistedResume:true,missingHeadAutoRecovery:true,damagedHistoryPreserved:true,imageAttachment:true,imageOffload:true,nativeCompaction:true,emptyTools:true,lateScopedToolIsolation:true,deferredOnlyFailureReproduced:!nativeToolRegistry,legacyToolHistoryRecovered:true,codingToolsUnaffected:true,peerCompatibility:true,wechatMessagesSent:0};
+    let webDualProviderRouting = false;
+    if (hasWebService && ctx.get?.('web')?.registerSearchProvider) {
+      const seenProviders = [];
+      const disposeOfficial = ctx.web.registerSearchProvider({
+        id: 'deepseek-official',
+        available: () => true,
+        async search(req) { seenProviders.push({ id: 'deepseek-official', llmProvider: req.llmProvider }); return { sources: [{ url: 'https://www.deepseek.com/official', title: 'Official', snippet: 'Official route snippet' }], truncated: false }; },
+      });
+      const disposeApi = ctx.web.registerSearchProvider({
+        id: 'deepseek-search-api',
+        available: () => true,
+        async search(req) { seenProviders.push({ id: 'deepseek-search-api', llmProvider: req.llmProvider }); return { sources: [{ url: 'https://www.deepseek.com/api', title: 'Search API', summary: 'DSH 0.4.0-rc.2 API summary' }], truncated: false }; },
+      });
+      try {
+        const officialRes = await ctx.web.search({ query: 'route check', llmProvider: 'deepseek-account' });
+        const apiRes = await ctx.web.search({ query: 'route check', llmProvider: 'offline-test' });
+        assert.equal(officialRes.sources[0].url, 'https://www.deepseek.com/official');
+        assert.equal(apiRes.sources[0].url, 'https://www.deepseek.com/api');
+        assert.deepEqual(seenProviders, [
+          { id: 'deepseek-official', llmProvider: 'deepseek-account' },
+          { id: 'deepseek-search-api', llmProvider: 'offline-test' },
+        ]);
+        webDualProviderRouting = true;
+      } finally {
+        disposeOfficial();
+        disposeApi();
+      }
+    }
+    const result={dshVersion:actualVersion,realRuntime:true,webDualProviderRouting,coldWakeIndependentNoHistory:true,coldWakeHistoryToolLoop:true,coldWakeActiveWindowRestored:true,freshPrefetchAfterStableWindow:true,prefetchImagePreserved:true,continuousTranscript:true,perTurnRecentWindow:true,displayOnlyExcludedFromInput:true,oldSummaryNotInInput:true,historyLookupActualToolLoop:true,toolResultsTurnScoped:true,formatRepairRetainsCurrentInteraction:true,windowStableBeyondThreshold:true,windowPersistedResume:true,boundedSessionRotation:true,boundedSummaryCheckpoint:true,boundedRecentRaw:true,boundedRestartResume:true,boundedOriginalPreserved:true,boundedCacheNoExtraCall:true,model:'offline fixture adapter',workspaceCreation:true,workspaceHistoryMove:true,workspaceMoveNoModelCall:true,workspaceMovePersistedResume:true,workspaceOriginalArchived:true,sessionCreation:true,followup:true,persistedResume:true,emptySessionExtensionAdmission:true,extensionSessionPersistedResume:true,missingHeadAutoRecovery:true,damagedHistoryPreserved:true,imageAttachment:true,imageOffload:true,nativeCompaction:true,emptyTools:true,lateScopedToolIsolation:true,deferredOnlyFailureReproduced:!nativeToolRegistry,legacyToolHistoryRecovered:true,codingToolsUnaffected:true,peerCompatibility:true,wechatMessagesSent:0};
     fs.writeFileSync(path.join(fixture,'runtime-verification.json'),JSON.stringify(result,null,2));
     console.log(JSON.stringify(result));
   } finally {

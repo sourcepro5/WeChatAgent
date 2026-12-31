@@ -2,6 +2,7 @@ import { sessionUsage } from './session-usage.js';
 import { consoleRoute, routeKey, SETTINGS_SECTIONS, requiresRestart, withoutLiveSettings } from './layout-model.mjs';
 import { createWorkspaceLayout } from './workspace-layout.js';
 import { createMemoryUI } from './memory-view.js';
+import { createAnnualReportDeck } from './annual-report-view.js';
 import { createAssistantFeedbackUI } from './assistant-feedback.js';
 ('use strict');
 import { personaError, decodePersonaFile, MAX_PERSONA_BYTES } from './persona-files.mjs';
@@ -30,6 +31,10 @@ const state = {
   draft: null,
   revision: '',
   page: 'overview',
+  settingsOpen: false,
+  settingsSection: 'chat',
+  backgroundHash: '#overview',
+  backgroundRendered: false,
   roles: [],
   roleDrafts: new Map(),
   selectedRole: '',
@@ -48,6 +53,13 @@ const memoryUI = createMemoryUI({
   escapeHtml,
   icon,
   renderPage,
+  toast,
+});
+const annualReportDeck = createAnnualReportDeck({
+  api,
+  state,
+  escapeHtml,
+  icon,
   toast,
 });
 const assistantFeedbackUI = createAssistantFeedbackUI({ api, modal, closeModal, escapeHtml, icon, toast });
@@ -109,57 +121,56 @@ const workspaceLayout = createWorkspaceLayout({
 const pageScroll = new Map();
 let currentRoute = { page: 'overview' };
 function selectRoute(hash) {
-  currentRoute = consoleRoute(hash);
+  const route = consoleRoute(hash);
+  if (route.page === 'settings') {
+    state.settingsOpen = true;
+    state.settingsSection = route.section;
+    if (!state.page || state.page === 'settings') state.page = 'overview';
+    return;
+  }
+  state.settingsOpen = false;
+  currentRoute = route;
   state.page = currentRoute.page;
+  state.backgroundHash = hash && hash !== '#' && hash !== '#prts' ? hash : '#' + routeKey(currentRoute);
   if (currentRoute.page === 'memory') state.memorySection = currentRoute.section;
   if (currentRoute.page === 'plugin') state.pluginPage = currentRoute.section;
-  state.settingsSection = currentRoute.page === 'settings' ? currentRoute.section : state.settingsSection;
   state.stickerSection = currentRoute.page === 'stickers' ? currentRoute.section : state.stickerSection;
   state.capabilitySection = currentRoute.page === 'extensions' ? currentRoute.section : state.capabilitySection;
   if (currentRoute.detail) state.chatDetailTab = currentRoute.detail;
 }
 const pages = {
-  settings: ['设置', '默认行为、连接与诊断按用途分类。'],
-  setup: ['首次配置', '按下面的步骤连接自己的微信与模型，无需命令行。'],
-  overview: ['概览', '微信助手的运行情况，一眼看清。'],
-  chats: ['聊天', '选择好友或群聊，集中管理模式、能力、工作区与任务。'],
-  roles: ['人格', '设置助手的性格、语气与聊天习惯。'],
-  sessions: ['会话', '每个聊天都有独立上下文，在这里查看与整理。'],
-  behavior: ['回复设置', '决定何时回复，以及回复的频率。'],
-  connections: ['连接设置', '连接本机微信、读取服务与 DSH。'],
-  logs: ['运行日志', '查看最近的运行记录，定位连接与收发问题。'],
-  tools: ['工具', '安装、检查与维护，通过按钮完成。'],
-  extensions: [
-    '能力',
-    '查看内置能力与 DSH（DeepSeek Harness，负责调用模型的桌面程序）提供的能力，在聊天中独立分配权限。',
-  ],
-  stickers: ['表情包', '查看、添加与整理当前账号的共享表情包。'],
-  memory: ['记忆', '查看当前账号的群友观察与会话压缩摘要。'],
-  plugin: ['插件页面', '由插件提供的页面，在隔离环境中运行。'],
+  settings: ['设置', ''],
+  setup: ['首次配置', '连接微信与 DSH'],
+  overview: ['概览', ''],
+  chats: ['聊天', ''],
+  roles: ['人格', ''],
+  sessions: ['会话', ''],
+  behavior: ['回复设置', ''],
+  connections: ['连接设置', ''],
+  logs: ['运行日志', ''],
+  tools: ['工具', ''],
+  extensions: ['能力', '内置能力与 DSH 插件'],
+  stickers: ['表情包', ''],
+  memory: ['记忆', ''],
+  plugin: ['插件页面', ''],
 };
 const actions = {
-  start: ['启动服务', '正在检查账号与连接，启动通常需要几十秒。'],
-  stop: ['停止服务', '停止本项目管理的服务，控制台会继续保持打开。'],
-  restart: ['重启并应用', '正在重新读取设置并重启本项目服务。'],
+  start: ['启动服务', '正在检查连接并启动服务…'],
+  stop: ['停止服务', '正在停止后台服务…'],
+  restart: ['重启并应用', '正在重启服务…'],
   prepare: ['准备配置', '生成连接配置与插件设置。'],
-  setup: ['安装依赖', '按现有锁文件安装依赖，需要联网，可能耗时几分钟。'],
-  'wechat-open': ['打开匹配微信', '校验现有客户端和发送组件，然后打开微信。'],
-  'dsh-open': ['打开 DSH', '打开模型程序，在 DSH 中登录并启用本项目插件。'],
-  'reader-check': ['检查读取配置', '只读检查当前数据库与凭据是否有效。'],
-  'reader-connect': ['连接并验证微信', '正在获取并验证所选账号的读取凭据。请在微信中完成登录。'],
-  'hook-check': ['检查发送连接', '校验发送组件、微信版本和账号。'],
-  'input-setup': ['检查模拟输入依赖', '检查安装包内置运行环境。源码运行时会准备本地独立环境。'],
-  'hook-build': ['构建发送组件', '使用现有构建脚本，需要已准备的源码与 C++ 工具。'],
-  'hook-pin': [
-    '开启客户端保护',
-    '备份所选独立微信的权限和更新器，再保护程序目录。只作用于本项目 state/hook 下的客户端。',
-  ],
-  'hook-unpin': [
-    '解除客户端保护',
-    '恢复该客户端本轮保护前的权限及本轮停用的更新器。再次打开匹配微信或启动服务时会自动启用保护。',
-  ],
-  'sessions-configure': ['同步会话名称', '按聊天名称和当前人格更新 DSH 会话名称。'],
-  'sessions-compact': ['压缩上下文', '在同一 DSH 会话内生成摘要，这会调用模型。'],
+  setup: ['安装依赖', '按锁文件安装依赖（需联网）。'],
+  'wechat-open': ['打开匹配微信', '校验组件并启动微信。'],
+  'dsh-open': ['打开 DSH', '打开 DSH 模型客户端。'],
+  'reader-check': ['检查读取配置', '检查数据库与读取凭据。'],
+  'reader-connect': ['连接并验证微信', '获取并验证读取凭据，请确保微信已登录。'],
+  'hook-check': ['检查发送连接', '检查发送组件、微信版本和账号。'],
+  'input-setup': ['检查模拟输入依赖', '检查模拟输入运行环境。'],
+  'hook-build': ['构建发送组件', '编译发送组件（需源码与 C++ 工具）。'],
+  'hook-pin': ['开启客户端保护', '备份权限与更新器，保护所选独立微信目录。'],
+  'hook-unpin': ['解除客户端保护', '恢复保护前的目录权限与更新器。'],
+  'sessions-configure': ['同步会话名称', '按聊天名称与人格更新 DSH 会话名。'],
+  'sessions-compact': ['压缩上下文', '在当前会话内生成摘要。'],
 };
 const searchDefaults = {
   enabled: false,
@@ -256,11 +267,23 @@ window.desktop?.onShutdownState?.(phase => {
   }
 });
 function toast(message) {
-  $('#toast').textContent = message;
-  $('#toast').hidden = false;
+  const el = $('#toast');
+  el.textContent = message;
+  el.hidden = false;
+  if (typeof el.showPopover === 'function') {
+    try {
+      if (el.matches(':popover-open')) el.hidePopover();
+      el.showPopover();
+    } catch {}
+  }
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => {
-    $('#toast').hidden = true;
+    if (typeof el.hidePopover === 'function') {
+      try {
+        if (el.matches(':popover-open')) el.hidePopover();
+      } catch {}
+    }
+    el.hidden = true;
   }, 4200);
 }
 function showError(message) {
@@ -268,24 +291,32 @@ function showError(message) {
   $('#connection-error').hidden = false;
 }
 function updateDraftUI() {
+  const dirty = hasDraft();
   if ($('#wechat-client-version'))
     $('#wechat-client-version').value = state.draft?.hook?.expectedVersion ?? state.config?.hook?.expectedVersion ?? '';
-  $('#save-bar').hidden = !hasDraft();
-  document.body.classList.toggle('has-draft', hasDraft());
+  $('#save-bar').hidden = !dirty;
+  if ($('#settings-save-bar')) $('#settings-save-bar').hidden = !dirty;
+  document.body.classList.toggle('has-draft', dirty);
   // 说明本次改动何时生效：只改了即时生效的配置时，不再笼统提示"其他设置需重启"
+  const saveNoteText = dirty
+    ? state.roleDrafts.size || readerDirty()
+      ? '标有“需重启”的设置需重启服务，其余立即生效。'
+      : JSON.stringify(withoutLiveSettings(state.config)) !== JSON.stringify(withoutLiveSettings(state.draft))
+        ? '包含“需重启”项，保存后请重启服务。'
+        : '保存后立即生效。'
+    : '';
   const saveNote = $('#save-bar span');
-  if (saveNote && hasDraft())
-    saveNote.textContent =
-      state.roleDrafts.size || readerDirty() || !configDirty()
-        ? '表情、网页阅读、联网、主动聊天与上下文设置保存后生效，其他设置需重启服务。'
-        : JSON.stringify(withoutLiveSettings(state.config)) !== JSON.stringify(withoutLiveSettings(state.draft))
-          ? '包含标有“需重启”的设置：保存后需重启服务才会生效。'
-          : '这些改动保存后立即生效，无需重启服务。';
-  $('#nav-chat-count').textContent = state.draft
-    ? state.draft.wechat.whitelist.private.length + state.draft.wechat.whitelist.groups.length
-    : '—';
-  $('#save-button').disabled = state.savingAll || roleSaves.size > 0 || (!!state.job && state.job.state === 'running');
-  $('#discard-button').disabled = state.savingAll || roleSaves.size > 0;
+  if (saveNote && dirty) updateText(saveNote, saveNoteText);
+  if ($('#settings-save-note') && dirty) updateText($('#settings-save-note'), saveNoteText);
+  updateText($('#nav-chat-count'), state.draft
+    ? String(state.draft.wechat.whitelist.private.length + state.draft.wechat.whitelist.groups.length)
+    : '—');
+  const saveDisabled = state.savingAll || roleSaves.size > 0 || (!!state.job && state.job.state === 'running');
+  const discardDisabled = state.savingAll || roleSaves.size > 0;
+  $('#save-button').disabled = saveDisabled;
+  $('#discard-button').disabled = discardDisabled;
+  if ($('#settings-save-button')) $('#settings-save-button').disabled = saveDisabled;
+  if ($('#settings-discard-button')) $('#settings-discard-button').disabled = discardDisabled;
   const savingRole = roleSaves.has(state.selectedRole);
   if ($('#save-role')) {
     $('#save-role').disabled =
@@ -364,9 +395,8 @@ const restartTag = path =>
 // 人格列表副标题：显示实际使用情况，而不是每项都相同的说明
 const roleUsage = name => {
   const count = Object.values(state.draft.persona.chats ?? {}).filter(value => value === name).length;
-  if (state.draft.persona.default === name)
-    return count ? `未单独指定的聊天都用它 · 另有 ${count} 个聊天指定` : '未单独指定的聊天都用它';
-  return count ? `${count} 个聊天正在使用` : '暂未分配给聊天';
+  if (state.draft.persona.default === name) return count ? `默认 · ${count} 个聊天指定` : '默认人格';
+  return count ? `${count} 个聊天使用` : '未使用';
 };
 // options：用下拉选项代替需要记住含义的数字（如"0 表示不限制"），配合 transform:'number' 保存为数字
 function field(
@@ -419,12 +449,22 @@ function modeSelector() {
 function overviewPage() {
   const c = state.draft;
   return `<div class="dashboard-grid">
-    <section class="card power-card"><div class="power-top"><div class="power-copy"><span class="eyebrow">微信助手</span><h2 id="power-title">正在检查连接</h2><p id="power-description">等待本机服务响应。</p></div><button class="power-control" id="power-button" data-action="start">${icon('power')}<span id="power-label">启动服务</span></button></div><div class="power-bottom"><span id="power-tag" class="status-tag">检查中</span><div class="button-row"><button class="button small" data-action="stop" id="power-stop" hidden>${icon('power')}停止</button><button class="button small" data-action="wechat-open">${icon('chat')}打开微信</button><button class="button small" data-action="restart">${icon('refresh')}重启</button></div></div></section>
-    <section class="card">${header('聊天默认值', '各聊天可独立覆盖。', '', 'chat')}<p class="card-description">群聊默认：${c.wechat.wake_mode === 'mention' ? '唤醒后回复' : '自然参与'} · 默认人格：${escapeHtml(c.persona.default)}</p><div class="button-row space-top"><a class="button" href="#chats">管理聊天</a><a class="button" href="#settings/chat">编辑默认值</a></div></section>
-    <section class="card wide">${header('连接检查', '', '<div class="button-row"><a class="text-link" href="#settings/diagnostics">诊断与日志' + icon('arrow') + '</a><a class="text-link" href="#connections">连接设置' + icon('arrow') + '</a></div>')}<div class="service-track" id="service-track"><div class="loading-state">检查本机连接中…</div></div></section>
-    <div class="metrics wide"><section class="card"><div class="metric-label">${icon('chat')}缓存消息</div><div class="metric-value" id="metric-messages">—<span>条</span></div><p class="metric-note" id="metric-note">本机保留的消息记录</p></section><section class="card"><div class="metric-label">${icon('person')}允许的好友</div><div class="metric-value">${c.wechat.whitelist.private.length}<span>位</span></div><a class="text-link metric-note" href="#chats">管理允许的聊天 ${icon('arrow')}</a></section><section class="card"><div class="metric-label">${icon('users')}允许的群聊</div><div class="metric-value">${c.wechat.whitelist.groups.length}<span>个</span></div><p class="metric-note">独立人格与会话上下文</p></section></div>
-    <section class="card wide">${header('最近记录', '', '<a class="text-link" href="#sessions">查看会话' + icon('arrow') + '</a>')}<div id="recent-list"><div class="loading-state">读取记录中…</div></div></section>
+    <section class="card power-card"><div class="power-top"><div class="power-copy"><span class="eyebrow">服务状态</span><h2 id="power-title">正在检查</h2><p id="power-description">等待本机服务响应…</p></div><button class="power-control" id="power-button" data-action="start">${icon('power')}<span id="power-label">启动服务</span></button></div><div class="power-bottom"><span id="power-tag" class="status-tag">检查中</span><div class="button-row"><button class="button small" data-action="stop" id="power-stop" hidden>${icon('power')}停止</button><button class="button small" data-action="wechat-open">${icon('chat')}打开微信</button><button class="button small" data-action="restart">${icon('refresh')}重启</button></div></div></section>
+    <section class="card">${header('默认配置', '', '', 'chat')}<p class="card-description">群聊：${c.wechat.wake_mode === 'mention' ? '唤醒后回复' : '自然参与'} · 人格：${escapeHtml(c.persona.default)}</p><div class="button-row space-top"><a class="button" href="#chats">管理聊天</a><a class="button" href="#settings/chat">回复设置</a></div></section>
+    <section class="card wide">${header('连接状态', '', '<div class="button-row"><a class="text-link" href="#settings/diagnostics">诊断与日志' + icon('arrow') + '</a><a class="text-link" href="#connections">连接设置' + icon('arrow') + '</a></div>')}<div class="service-track" id="service-track"><div class="loading-state">检查连接中…</div></div></section>
+    <div class="metrics wide"><section class="card"><div class="metric-label">${icon('chat')}消息数</div><div class="metric-value" id="metric-messages">—<span>条</span></div><p class="metric-note" id="metric-note"></p></section><section class="card"><div class="metric-label">${icon('person')}好友</div><div class="metric-value">${c.wechat.whitelist.private.length}<span>位</span></div><a class="text-link metric-note" href="#chats">管理聊天 ${icon('arrow')}</a></section><section class="card"><div class="metric-label">${icon('users')}群聊</div><div class="metric-value">${c.wechat.whitelist.groups.length}<span>个</span></div><p class="metric-note">已允许的群聊</p></section></div>
+    <section class="card wide">${header('最近消息', '', '<a class="text-link" href="#sessions">查看会话' + icon('arrow') + '</a>')}<div id="recent-list"><div class="loading-state">读取中…</div></div></section>
   </div>`;
+}
+// Polls should leave live DOM nodes and running counter animations in place.
+const paintedMarkup = new WeakMap();
+function updateMarkup(element, markup) {
+  if (paintedMarkup.get(element) === markup) return;
+  element.innerHTML = markup;
+  paintedMarkup.set(element, markup);
+}
+function updateText(element, value) {
+  if (element.textContent !== value) element.textContent = value;
 }
 function paintStatus() {
   if (state.shuttingDown) return;
@@ -432,69 +472,75 @@ function paintStatus() {
   if (!s) return;
   const busy = state.job?.state === 'running';
   const statusText = busy ? '正在操作' : s.ready ? '机器人运行中' : s.running ? '连接待完成' : '服务未启动';
-  $('#connection-label').innerHTML =
-    '<i class="dot ' + (s.ready && !busy ? 'online' : 'warning') + '"></i><span>' + statusText + '</span>';
+  updateMarkup($('#connection-label'),
+    '<i class="dot ' + (s.ready && !busy ? 'online' : 'warning') + '"></i><span>' + statusText + '</span>');
   $('#connection-label').title = '控制台已连接。' + statusText + '，点击查看连接详情。';
   $('#connection-label').setAttribute('aria-label', statusText + '，查看连接详情');
   $('#updated-label').textContent = '更新于 ' + new Date(s.updatedAt).toLocaleTimeString('zh-CN', { hour12: false });
-  $('#pending-banner').hidden = !s.pendingApply && !s.dshRestartRequired;
-  $('#pending-message').textContent = s.dshRestartRequired
+  const pendingHidden = !s.pendingApply && !s.dshRestartRequired;
+  const pendingText = s.dshRestartRequired
     ? '模型或插件端口有更改：先在诊断页准备配置，从托盘退出并重开 DSH，再重启服务。'
     : '设置已保存，重启服务后生效。';
+  $('#pending-banner').hidden = pendingHidden;
+  updateText($('#pending-message'), pendingText);
+  if ($('#settings-pending-banner')) {
+    $('#settings-pending-banner').hidden = pendingHidden;
+    updateText($('#settings-pending-message'), pendingText);
+  }
   if (state.page !== 'overview') return;
   const runningJob = state.job?.state === 'running';
   // 启动失败但已有部分服务在运行：主操作改为重试，停止放到次要按钮，避免刚失败时主按钮是"停止服务"
   const failedStart =
     !runningJob && state.job?.action === 'start' && state.job?.state === 'failed' && s.running && !s.ready;
-  $('#power-title').textContent = runningJob
+  updateText($('#power-title'), runningJob
     ? '正在' + (actions[state.job.action]?.[0] ?? '操作')
     : s.ready
       ? '运行中'
       : s.running
         ? '连接待完成'
-        : '服务未启动';
-  $('#power-description').textContent = runningJob
-    ? '操作完成后会自动更新运行状态。'
+        : '服务未启动');
+  updateText($('#power-description'), runningJob
+    ? '完成后会自动更新状态。'
     : s.ready
-      ? '收发连接已就绪，按当前设置自动回复。'
+      ? '收发正常'
       : failedStart
-        ? '启动未完成，原因见操作进度；处理后点“重试启动”。'
+        ? '启动失败，处理后点“重试启动”。'
         : s.running
-          ? '部分连接尚未就绪，查看下方连接检查。'
-          : '登录匹配微信后即可启动服务。';
+          ? '部分连接未就绪，见下方连接状态。'
+          : '登录微信后点击启动。');
   const power = $('#power-button');
   power.dataset.action = failedStart || !s.running ? 'start' : 'stop';
-  $('#power-label').textContent = runningJob
+  updateText($('#power-label'), runningJob
     ? '处理中…'
     : failedStart
       ? '重试启动'
       : s.running
         ? '停止服务'
-        : '启动服务';
+        : '启动服务');
   $('#power-stop').hidden = !failedStart;
   power.classList.toggle('active', s.ready);
   power.disabled = runningJob;
   $('#power-tag').className = 'status-tag ' + (s.ready ? 'ok' : s.running ? 'warn' : '');
   const linked = (s.services ?? []).filter(service => service.ready).length,
     links = (s.services ?? []).length;
-  $('#power-tag').innerHTML =
-    `<i class="dot ${s.ready ? 'online' : s.running ? 'warning' : ''}"></i>${s.ready ? '全部连接正常' : links ? `${linked}/${links} 连接就绪` : '等待启动'}`;
-  $('#service-track').innerHTML = s.services
+  updateMarkup($('#power-tag'),
+    `<i class="dot ${s.ready ? 'online' : s.running ? 'warning' : ''}"></i>${s.ready ? '全部连接正常' : links ? `${linked}/${links} 连接就绪` : '等待启动'}`);
+  updateMarkup($('#service-track'), s.services
     .map(
       service =>
         `<div class="service-node"><div class="service-node-top"><i class="dot ${service.ready ? 'online' : 'warning'}"></i><strong>${escapeHtml(service.label)}</strong><span class="port">:${service.port}</span></div><p>${escapeHtml(service.detail)}</p><span class="status-tag ${service.ready ? 'ok' : 'warn'}">${service.ready ? '已就绪' : '待连接'}</span></div>`,
     )
-    .join('');
-  $('#metric-messages').innerHTML = `${s.stats.received + s.stats.sent}<span>条</span>`;
-  $('#metric-note').textContent = `接收 ${s.stats.received} · 发出 ${s.stats.sent} · 待处理 ${s.stats.pending}`;
-  $('#recent-list').innerHTML = s.recent.length
+    .join(''));
+  updateMarkup($('#metric-messages'), `${s.stats.received + s.stats.sent}<span>条</span>`);
+  updateText($('#metric-note'), `接收 ${s.stats.received} · 发出 ${s.stats.sent} · 待处理 ${s.stats.pending}`);
+  updateMarkup($('#recent-list'), s.recent.length
     ? s.recent
         .map(
           row =>
             `<div class="recent-row"><span class="avatar">${escapeHtml((row.name || '聊').slice(0, 1))}</span><div class="recent-copy"><strong>${escapeHtml(row.name || row.key)}</strong><p>${escapeHtml(row.text || '附件消息')}</p></div><div class="recent-meta">${new Date(row.timestamp * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}<div class="direction">${row.outgoing ? '发出' : '接收'}</div></div></div>`,
         )
         .join('')
-    : empty('还没有消息记录', '服务启动后，允许的好友和群聊消息会出现在这里。', '', 'history');
+    : empty('暂无消息记录', '启动服务后，允许聊天的消息会显示在这里。', '', 'history'));
 }
 function roleOptions(value, includeDefault = false) {
   return (
@@ -528,14 +574,11 @@ function conversationSummary(key) {
     '</p>'
   );
 }
-async function chatsPage() {
-  return workspaceLayout.chatsPage();
-}
 function addChats(kind = state.chatKind === 'groups' ? 'groups' : 'private') {
   const picked = new Map();
   modal(
     kind === 'groups' ? '添加群聊' : '添加好友',
-    `<p class="modal-description">搜索电脑微信中的${kind === 'groups' ? '群聊' : '好友昵称或备注'}，勾选需要允许的聊天。</p><form id="contact-search-form" class="contact-search"><input id="contact-keyword" aria-label="聊天名称" placeholder="输入名称搜索"><button class="button" type="submit">${icon('search')}搜索</button></form><div class="contact-results" id="contact-results">${empty('输入名称，开始搜索', '需要读取服务已启动。服务未启动时，可使用下方的 ID 添加。', '', 'search')}</div><details class="advanced"><summary>使用已有的数字 ID 添加</summary><div class="field"><label for="manual-ids">聊天 ID</label><textarea id="manual-ids" placeholder="每行一个数字 ID"></textarea><small>填写已有 OneBot 数字 ID；群名与微信账号标识不能代替数字 ID。</small></div></details><div id="contact-error" class="inline-error" role="alert"></div><div class="modal-actions"><button class="button" data-close>取消</button><button class="button primary" id="contact-add">添加到允许的聊天</button></div>`,
+    `<form id="contact-search-form" class="contact-search"><input id="contact-keyword" aria-label="聊天名称" placeholder="输入${kind === 'groups' ? '群名' : '昵称或备注'}搜索"><button class="button" type="submit">${icon('search')}搜索</button></form><div class="contact-results" id="contact-results">${empty('输入名称搜索', '需先启动读取服务，或使用下方 ID 添加。', '', 'search')}</div><details class="advanced"><summary>通过数字 ID 添加</summary><div class="field"><label for="manual-ids">聊天 ID</label><textarea id="manual-ids" placeholder="每行一个数字 ID"></textarea><small>填写 OneBot 数字 ID。</small></div></details><div id="contact-error" class="inline-error" role="alert"></div><div class="modal-actions"><button class="button" data-close>取消</button><button class="button primary" id="contact-add">添加</button></div>`,
   );
   $('#contact-search-form').addEventListener('submit', async event => {
     event.preventDefault();
@@ -596,7 +639,7 @@ function reconnectGroup(id) {
   if (hasDraft()) return toast('请先保存或放弃未保存的设置，再重新关联群聊。');
   modal(
     '重新关联原群聊',
-    `<p class="modal-description">选择微信中原来的同一个群。保留当前人格、技能设置和 DSH 会话，不合并两个不同群的历史。</p><form id="group-reconnect-form"><div class="contact-search"><input id="group-reconnect-keyword" aria-label="原群聊名称" placeholder="输入原群名称或现在的群名称"><button class="button" type="button" id="group-reconnect-search">搜索</button></div><div id="group-reconnect-results" class="contact-results"></div><div id="group-reconnect-error" class="inline-error" role="alert"></div><div class="modal-actions"><button class="button" type="button" data-close>取消</button><button class="button primary" type="submit">确认关联</button></div></form>`,
+    `<p class="modal-description">选择微信中对应的原群，保留现有设置与会话。</p><form id="group-reconnect-form"><div class="contact-search"><input id="group-reconnect-keyword" aria-label="原群聊名称" placeholder="输入原群名或现群名"><button class="button" type="button" id="group-reconnect-search">搜索</button></div><div id="group-reconnect-results" class="contact-results"></div><div id="group-reconnect-error" class="inline-error" role="alert"></div><div class="modal-actions"><button class="button" type="button" data-close>取消</button><button class="button primary" type="submit">确认关联</button></div></form>`,
   );
   const search = async () => {
     const button = $('#group-reconnect-search');
@@ -660,23 +703,23 @@ function rolesPage() {
   const visibleRoles = personaCategoryUI.visible();
   const selected = visibleRoles.find(r => r.name === state.selectedRole) ?? visibleRoles[0];
   const toolbar =
-    `<div class="page-toolbar"><span class="subtle">${state.roles.length} 个人格 · 可为每个聊天单独指定</span><div class="button-row"><button class="button" id="import-role">${icon('folder')}导入人格</button><button class="button" id="new-role">${icon('plus')}新建人格</button></div></div>` +
+    `<div class="page-toolbar"><span class="subtle">共 ${state.roles.length} 个人格</span><div class="button-row"><button class="button" id="import-role">${icon('folder')}导入人格</button><button class="button" id="new-role">${icon('plus')}新建人格</button></div></div>` +
     personaCategoryUI.toolbar();
   if (!selected && state.roles.length)
     return (
       toolbar +
-      `<section class="card">${empty('此分类还没有人格', '选择“全部”后打开已有的人格，再点击“移动分类”。', '', 'folder')}</section>`
+      `<section class="card">${empty('此分类暂无内容', '切换到“全部”后可通过“移动分类”归类。', '', 'folder')}</section>`
     );
   if (!selected)
     return (
       toolbar +
-      `<section class="card">${empty('创建或导入第一个人格', '新建一个人格，或导入已有的 Markdown 人格文件。', '', 'person')}</section>`
+      `<section class="card">${empty('还没有人格', '新建或导入 Markdown 人格文件。', '', 'person')}</section>`
     );
   state.selectedRole = selected.name;
   const content = state.roleDrafts.get(selected.name)?.content ?? selected.content;
   return (
     toolbar +
-    `<div class="role-layout"><div class="role-list">${visibleRoles.map(r => `<button class="role-item ${r.name === selected.name ? 'selected' : ''}" data-role="${escapeHtml(r.name)}" aria-pressed="${r.name === selected.name}"><strong>${escapeHtml(r.name)}</strong><small>${roleUsage(r.name)}</small>${state.draft.persona.default === r.name ? '<span class="status-tag ok">默认人格</span>' : ''}</button>`).join('')}</div><section class="card">${header(escapeHtml(selected.name), '直接修改下面的内容，点击“保存人格”，再重启服务应用。')}${personaCategoryUI.control(selected.name)}<p class="persona-usage">用于 ${
+    `<div class="role-layout"><div class="role-list">${visibleRoles.map(r => `<button class="role-item ${r.name === selected.name ? 'selected' : ''}" data-role="${escapeHtml(r.name)}" aria-pressed="${r.name === selected.name}"><strong>${escapeHtml(r.name)}</strong><small>${roleUsage(r.name)}</small>${state.draft.persona.default === r.name ? '<span class="status-tag ok">默认人格</span>' : ''}</button>`).join('')}</div><section class="card">${header(escapeHtml(selected.name), '')}${personaCategoryUI.control(selected.name)}<p class="persona-usage">用于 ${
       [
         ...state.draft.wechat.whitelist.private.map(id => 'wechat:private:' + id),
         ...state.draft.wechat.whitelist.groups.map(id => 'wechat:group:' + id),
@@ -684,7 +727,7 @@ function rolesPage() {
         .filter(key => (state.draft.persona.chats?.[key] ?? state.draft.persona.default) === selected.name)
         .map(key => escapeHtml(state.names.get(key) ?? key))
         .join('、') || '暂无聊天'
-    } · <a href="#chats">管理聊天绑定</a></p><label class="field-label" for="role-content">人格内容</label><nav class="role-outline" id="role-outline" aria-label="人格内容大纲" hidden></nav><textarea class="role-editor" id="role-content" aria-describedby="role-save-help">${escapeHtml(content)}</textarea><div class="role-editor-toolbar"><div class="role-editor-meta"><span class="subtle" id="role-char-count">${content.length} 字</span><span class="subtle" id="role-edit-status" role="status">已保存</span></div><div class="button-row"><button class="button" id="set-default-role" ${state.draft.persona.default === selected.name ? 'disabled' : ''}>${icon('check')}${state.draft.persona.default === selected.name ? '已是默认人格' : '设为默认人格'}</button><button class="button danger" id="delete-role">删除人格</button><button class="button primary" id="save-role" disabled>保存人格</button></div></div><div id="role-save-error" class="inline-error" role="alert"></div><p class="subtle" id="role-save-help">保存仅提交当前人格，其他页面的草稿会保留。修改前的内容会自动备份。</p></section></div>`
+    } · <a href="#chats">管理绑定</a></p><label class="field-label" for="role-content">人格内容</label><nav class="role-outline" id="role-outline" aria-label="人格内容大纲" hidden></nav><textarea class="role-editor" id="role-content" aria-describedby="role-save-help">${escapeHtml(content)}</textarea><div class="role-editor-toolbar"><div class="role-editor-meta"><span class="subtle" id="role-char-count">${content.length} 字</span><span class="subtle" id="role-edit-status" role="status">已保存</span></div><div class="button-row"><button class="button" id="set-default-role" ${state.draft.persona.default === selected.name ? 'disabled' : ''}>${icon('check')}${state.draft.persona.default === selected.name ? '已是默认人格' : '设为默认人格'}</button><button class="button danger" id="delete-role">删除人格</button><button class="button primary" id="save-role" disabled>保存人格</button></div></div><div id="role-save-error" class="inline-error" role="alert"></div><p class="subtle" id="role-save-help">保存后需重启服务生效，修改前自动备份。</p></section></div>`
   );
 }
 async function persistRole(name) {
@@ -727,7 +770,7 @@ async function saveRole() {
 function importRole() {
   modal(
     '导入人格',
-    `<p class="modal-description">选择 Markdown 人格文件，检查名称和内容后导入。导入后可继续编辑，再为聊天指定人格。</p><div class="field"><label for="role-import-file">人格文件</label><input id="role-import-file" type="file" accept=".md,.markdown" aria-describedby="role-import-help"><small id="role-import-help">支持 UTF-8 或 UTF-16 编码的 .md / .markdown 文件，最多 60 KB。</small></div><div class="field space-top"><label for="role-import-name">人格名称</label><input id="role-import-name" maxlength="61" placeholder="选择文件后自动填写，也可修改"><small>不需要填写扩展名。可换一个名称保留现有人格。</small></div><div class="field space-top"><label for="role-import-content">内容预览 / 编辑</label><textarea id="role-import-content" rows="7" placeholder="选择文件后显示人格内容。"></textarea></div><div id="role-import-collision" class="role-import-collision" hidden><p id="role-import-notice"></p><label class="role-import-replace"><input type="checkbox" id="role-import-replace">确认替换同名人格的内容</label></div><div id="role-import-error" class="inline-error" role="alert"></div><div class="modal-actions"><button class="button" data-close>取消</button><button class="button primary" id="role-import-submit" disabled>导入人格</button></div>`,
+    `<div class="field"><label for="role-import-file">人格文件</label><input id="role-import-file" type="file" accept=".md,.markdown" aria-describedby="role-import-help"><small id="role-import-help">支持 .md / .markdown，最大 60 KB。</small></div><div class="field space-top"><label for="role-import-name">人格名称</label><input id="role-import-name" maxlength="61" placeholder="选择文件后自动填写"><small>不含扩展名。</small></div><div class="field space-top"><label for="role-import-content">内容预览</label><textarea id="role-import-content" rows="7" placeholder="选择文件后显示内容"></textarea></div><div id="role-import-collision" class="role-import-collision" hidden><p id="role-import-notice"></p><label class="role-import-replace"><input type="checkbox" id="role-import-replace">确认替换同名人格</label></div><div id="role-import-error" class="inline-error" role="alert"></div><div class="modal-actions"><button class="button" data-close>取消</button><button class="button primary" id="role-import-submit" disabled>导入</button></div>`,
   );
   const fileInput = $('#role-import-file'),
     nameInput = $('#role-import-name'),
@@ -841,7 +884,7 @@ function importRole() {
 function newRole() {
   modal(
     '新建人格',
-    `<div class="field"><label for="new-role-name">人格名称</label><input id="new-role-name" maxlength="61" placeholder="例如：温和助手"><small>名称也是本机文件名；不需要填写扩展名。</small></div><div class="field space-top"><label for="new-role-content">性格与语气</label><textarea id="new-role-content" rows="7" placeholder="描述助手的性格、说话习惯与边界。"></textarea></div><div id="role-create-error" class="inline-error" role="alert"></div><div class="modal-actions"><button class="button" data-close>取消</button><button class="button primary" id="create-role">创建人格</button></div>`,
+    `<div class="field"><label for="new-role-name">人格名称</label><input id="new-role-name" maxlength="61" placeholder="例如：温和助手"><small>不含扩展名。</small></div><div class="field space-top"><label for="new-role-content">性格与语气</label><textarea id="new-role-content" rows="7" placeholder="描述性格、说话风格与边界"></textarea></div><div id="role-create-error" class="inline-error" role="alert"></div><div class="modal-actions"><button class="button" data-close>取消</button><button class="button primary" id="create-role">创建</button></div>`,
   );
   $('#create-role').addEventListener('click', async () => {
     const button = $('#create-role');
@@ -866,18 +909,18 @@ function newRole() {
   });
 }
 function contextSettingsCard() {
-  return `<section class="card context-settings">${header('上下文上限与自动压缩', '每个聊天独立统计，达到阈值后等待空闲再压缩。', '', 'history')}${toggle('启用空闲时自动压缩', 'wechat.context.enabled', '只作用于允许的聊天中的好友和群聊；沿用同一个会话，保留原始记录。')}<div class="form-grid space-top">${field('默认上下文阈值 / token', 'wechat.context.maxTokens', { type: 'number', min: 4000, max: 2000000, step: 1, help: '默认 100,000。按 DSH 当前有效上下文统计；是压缩触发阈值，正在回复时可能暂时超过。' })}${field('聊天至少空闲 / 秒', 'wechat.context.idleSeconds', { type: 'number', min: 15, max: 3600, step: 1, help: '默认 60 秒。没有待回复消息、模型运行或发送任务时才压缩。' })}</div><p class="subtle space-top">可在允许的聊天为单个聊天修改阈值，留空继承全局，填 0 关闭。每 30 秒检查，保存后生效。压缩会调用一次摘要模型；失败后等待重试，同一段未变化的上下文最多尝试 3 次。</p></section>`;
+  return `<section class="card context-settings">${header('上下文自动压缩', '', '', 'history')}${toggle('空闲时自动压缩', 'wechat.context.enabled', '达到阈值且聊天空闲后自动摘要，保留原会话。')}<div class="form-grid space-top">${field('默认压缩阈值 / token', 'wechat.context.maxTokens', { type: 'number', min: 4000, max: 2000000, step: 1, help: '默认 100,000，可在单个聊天中覆盖。' })}${field('空闲等待 / 秒', 'wechat.context.idleSeconds', { type: 'number', min: 15, max: 3600, step: 1, help: '默认 60 秒。' })}</div></section>`;
 }
 function settingsCards() {
   return {
-    participation: `<section class="card">${header('群聊参与', '默认方式，可在允许的聊天为每个群单独选择。', '', 'chat')}<div id="behavior-mode">${modeSelector()}</div><div class="form-grid space-top">${field('唤醒词', 'wechat.wake_words', { transform: 'lines', help: '每行一个。群里识别这些文字后进入回复判断。', placeholder: '小助手' })}${field('账号昵称提示', 'account.nicknames', { transform: 'lines', help: '每行一个。填写账号在聊天中使用的昵称。' })}</div><div class="notice plain">${icon('info')}<span>“自然参与”也会判断普通群消息，选择沉默时仍可能调用模型。拍一拍回应继续使用原有规则。</span></div></section>`,
-    admins: `<section class="card">${header('助手模式管理员', '名单属于当前微信账号；仅用于助手模式，聊天模式保持原规则。', '', 'person')}${field('管理员真实微信 ID', 'wechat.assistant.administrators', { transform: 'lines', help: '每行一位，最多 50 位。建议从微信好友中选择；昵称及“我是管理员”等聊天文字不能授予权限。保存后生效，名单为空时群友仍可聊天，但无人能执行任务；私聊助手仍仅允许管理员。', placeholder: 'wxid_xxxxxxxxxxxxxx' })}<div class="button-row"><button class="button" id="choose-assistant-admin">${icon('plus')}从微信好友选择</button></div><p class="subtle space-top">群聊助手向所有群友开放聊天，工具、技能、文件、联网与任务控制仅允许指定管理员。普通聊天与管理员任务使用独立上下文；原生权限和审批仍然生效。</p></section>`,
-    rhythm: `<section class="card">${header('回复节奏', '控制消息合并、发送间隔与群聊频率。', '', 'sliders')}<div class="form-grid">${field('消息合并等待 / 秒', 'social.batch_ms', { type: 'number', transform: 'seconds', min: 0, max: 60, step: 0.1, help: '把短时间内收到的消息合并到同一轮判断。' })}${field('私聊回复最小间隔 / 秒', 'social.private_min_interval_ms', { type: 'number', transform: 'seconds', min: 0, max: 3600, step: 0.1 })}${field('群聊回复最小间隔 / 秒', 'social.min_interval_ms', { type: 'number', transform: 'seconds', min: 0, max: 3600, step: 1 })}${field('每分钟群回复上限 / 条', 'social.max_per_minute', { type: 'number', min: 1, max: 1000, step: 1 })}${field('每十分钟群回复上限 / 条', 'social.max_per_ten_minutes', { type: 'number', min: 1, max: 10000, step: 1 })}</div></section>`,
-    proactive: `<section class="card">${header('按人格主动聊天', '让当前人格自然找话题或问候，不强迫每次开口。', '', 'chat')}${toggle('启用定时主动聊天', 'wechat.proactive.enabled', '总开关。还需在允许的聊天中逐个开启好友或群聊，默认不向任何聊天主动发送。')}${toggle('允许使用热点与新梗资料', 'wechat.proactive.useSearch', '仅在联网搜索对该聊天也开启时生效。资料不适合人格或无法取得时，改为问候或沉默。')}<div class="form-grid space-top"><div class="field full"><label for="field-proactive-mode">主动内容方向</label><select id="field-proactive-mode" data-path="wechat.proactive.mode">${[
+    participation: `<section class="card">${header('群聊参与', '', '', 'chat')}<div id="behavior-mode">${modeSelector()}</div><div class="form-grid space-top">${field('唤醒词', 'wechat.wake_words', { transform: 'lines', help: '每行一个。', placeholder: '小助手' })}${field('账号昵称提示', 'account.nicknames', { transform: 'lines', help: '每行一个。' })}</div></section>`,
+    admins: `<section class="card">${header('助手管理员', '', '', 'person')}${field('管理员微信 ID', 'wechat.assistant.administrators', { transform: 'lines', help: '每行一位（最多 50 位），仅对助手模式生效。', placeholder: 'wxid_xxxxxxxxxxxxxx' })}<div class="button-row"><button class="button" id="choose-assistant-admin">${icon('plus')}从微信好友选择</button></div></section>`,
+    rhythm: `<section class="card">${header('回复节奏', '', '', 'sliders')}<div class="form-grid">${field('消息合并等待 / 秒', 'social.batch_ms', { type: 'number', transform: 'seconds', min: 0, max: 60, step: 0.1, help: '合并短时间内的连续消息。' })}${field('私聊最小间隔 / 秒', 'social.private_min_interval_ms', { type: 'number', transform: 'seconds', min: 0, max: 3600, step: 0.1 })}${field('群聊最小间隔 / 秒', 'social.min_interval_ms', { type: 'number', transform: 'seconds', min: 0, max: 3600, step: 1 })}${field('每分钟群回复上限 / 条', 'social.max_per_minute', { type: 'number', min: 1, max: 1000, step: 1 })}${field('每十分钟群回复上限 / 条', 'social.max_per_ten_minutes', { type: 'number', min: 1, max: 10000, step: 1 })}</div></section>`,
+    proactive: `<section class="card">${header('主动聊天', '', '', 'chat')}${toggle('启用定时主动聊天', 'wechat.proactive.enabled', '总开关，需在单个聊天中开启。')}${toggle('允许结合热点与新梗', 'wechat.proactive.useSearch', '需对应聊天开启联网搜索。')}<div class="form-grid space-top"><div class="field full"><label for="field-proactive-mode">内容方向</label><select id="field-proactive-mode" data-path="wechat.proactive.mode">${[
       ['mixed', '问候、热点、新梗轮换'],
       ['greeting', '问候与生活关心'],
-      ['news', '人格适合的实时热点'],
-      ['meme', '人格适合的新梗 / meme'],
+      ['news', '实时热点'],
+      ['meme', '新梗 / meme'],
     ]
       .map(
         ([value, label]) =>
@@ -885,10 +928,10 @@ function settingsCards() {
       )
       .join(
         '',
-      )}</select></div>${field('主动机会间隔 / 分钟', 'wechat.proactive.intervalMinutes', { type: 'number', min: 30, max: 1440, step: 1, help: '默认 240 分钟。启用后等待一个间隔，再开始考虑；模型可选择沉默。' })}${field('聊天至少安静 / 分钟', 'wechat.proactive.idleMinutes', { type: 'number', min: 5, max: 1440, step: 1, help: '默认 120 分钟。有新消息、待回复或正在发言时让路。' })}${field('允许开始时间 / 北京时间', 'wechat.proactive.startTime', { type: 'time' })}${field('允许结束时间 / 北京时间', 'wechat.proactive.endTime', { type: 'time' })}${field('随机延迟上限 / 分钟', 'wechat.proactive.jitterMinutes', { type: 'number', min: 0, max: 60, step: 1, help: '在间隔上增加少量随机延迟，使问候不总卡在同一时刻。' })}</div><p class="subtle">保存后一分钟内应用。沿用每个聊天当前的人格、关系和上下文；热点与梗不合适就不讲。避免重复话题和催促回复，好友明确要求不被主动打扰时暂停，直到其再次主动聊天。重启不会补发过期草稿。每个符合条件的主动机会可能调用一次模型，选择沉默也会产生模型消耗。</p></section>`,
-    reader: `<section class="card">${header('网页阅读', '模型默认具备网页阅读能力，无需导入或配置密钥。', '', 'search')}${toggle('网页阅读', 'wechat.webReader.enabled', '默认开启。发来公开链接并要求阅读、总结或分析时，模型会读取实际正文；独立于联网搜索开关，保存后生效。')}<p class="subtle">例如：总结这个网页：https://example.com 。每轮最多三页，每页最多 12,000 字符；需要登录、验证码或执行 JavaScript 的页面可能无法读取。网页资料会提交给当前模型，工具调用与后续总结会产生模型消耗。</p></section>`,
-    search: `<section class="card">${header('联网搜索', '按需搜索，以每轮回复的次数上限控制；不设每日额度。', '', 'search')}${toggle('允许联网搜索', 'wechat.search.enabled', '模型结合当前问题和前文按需搜索，无需提供网址；普通闲聊不搜索。可在允许的聊天中为好友或群聊单独覆盖，保存后生效。')}${toggle('复用短期搜索缓存', 'wechat.search.cache', '相同问题复用摘要，天气与实时信息缓存最多两分钟。缓存命中不发起新的联网请求。')}<details class="technical-details"><summary>搜索次数、缓存与超时</summary><div class="form-grid space-top">${field('每轮回复最多搜索 / 次', 'wechat.search.maxSearchesPerTurn', { type: 'number', min: 1, max: 3, step: 1, help: '默认 1 次，限制模型调用本拓展的次数。直接调用 DSH 网页搜索；服务内部检索由 DSH 自身设置控制。新一轮回复重新计数。' })}${field('每轮搜索摘要最大长度 / 字符', 'wechat.search.maxSnippetChars', { type: 'number', min: 256, max: 3000, step: 1, help: '只提供截断后的摘要与来源，不把整篇网页反复放入上下文。' })}${field('搜索结果上限 / 条', 'wechat.search.maxResults', { type: 'number', min: 1, max: 3, step: 1 })}${field('普通摘要缓存 / 秒', 'wechat.search.cacheTtlSeconds', { type: 'number', min: 60, max: 3600, step: 1 })}${field('搜索超时 / 秒', 'wechat.search.timeoutMs', { type: 'number', transform: 'seconds', min: 1, max: 60, step: 1, help: '默认 20 秒。DSH 原生搜索需要等待服务端返回；本次 DSH 搜索使用完整超时。已有较短设置可调整为 20–30 秒。' })}</div></details><p class="subtle">沿用当前模型与推理设置，不强制修改输出 token 参数。次数上限约束每轮搜索次数，单次模型消耗仍取决于模型和已有上下文。完整搜索摘要会在该轮完成后退出后续上下文。天气和热点也通过 DSH 网页搜索核实，缺少城市时会询问；直接调用 DSH 网页搜索，沿用当前账号及 DSH 搜索配置。服务不可用时明确返回原因。无需另外填写搜索密钥，DSH 登录和搜索服务需正常可用。网页正文读取失败不代表搜索失败。天气公共接口限个人及非商业使用。</p></section>`,
-    media: `<section class="card">${header('图片与表情包', '普通图片继续从本机读取；以下选项仅影响表情包。', '', 'folder')}${toggle('允许从腾讯下载缺失的表情包', 'wechat.media.allowStickerCdn', '本机缓存缺失时，用白名单原消息提供的地址下载，并核验原消息摘要。')}${toggle('允许兼容旧版表情包地址', 'wechat.media.allowStickerCdnAlias', '将旧腾讯域名映射至兼容域名，仍使用 HTTPS 并核验摘要。')}</section>`,
+      )}</select></div>${field('触发间隔 / 分钟', 'wechat.proactive.intervalMinutes', { type: 'number', min: 30, max: 1440, step: 1, help: '默认 240 分钟。' })}${field('安静等待 / 分钟', 'wechat.proactive.idleMinutes', { type: 'number', min: 5, max: 1440, step: 1, help: '默认 120 分钟。' })}${field('开始时间（北京时间）', 'wechat.proactive.startTime', { type: 'time' })}${field('结束时间（北京时间）', 'wechat.proactive.endTime', { type: 'time' })}${field('随机延迟上限 / 分钟', 'wechat.proactive.jitterMinutes', { type: 'number', min: 0, max: 60, step: 1 })}</div></section>`,
+    reader: `<section class="card">${header('网页阅读', '', '', 'search')}${toggle('启用网页阅读', 'wechat.webReader.enabled', '自动读取公开链接正文，独立于联网搜索。')}<p class="subtle">每轮最多 3 页，需要登录或验证码的页面可能无法读取。</p></section>`,
+    search: `<section class="card">${header('联网搜索', '', '', 'search')}${toggle('允许联网搜索', 'wechat.search.enabled', '按需调用 DSH 网页搜索，可在单个聊天中覆盖。')}${toggle('复用短期缓存', 'wechat.search.cache', '相同问题直接复用短期摘要。')}<details class="technical-details"><summary>高级参数</summary><div class="form-grid space-top">${field('每轮最多搜索 / 次', 'wechat.search.maxSearchesPerTurn', { type: 'number', min: 1, max: 3, step: 1, help: '默认 1 次。' })}${field('摘要长度上限 / 字符', 'wechat.search.maxSnippetChars', { type: 'number', min: 256, max: 3000, step: 1 })}${field('结果上限 / 条', 'wechat.search.maxResults', { type: 'number', min: 1, max: 3, step: 1 })}${field('缓存时长 / 秒', 'wechat.search.cacheTtlSeconds', { type: 'number', min: 60, max: 3600, step: 1 })}${field('搜索超时 / 秒', 'wechat.search.timeoutMs', { type: 'number', transform: 'seconds', min: 1, max: 60, step: 1, help: '默认 20 秒。' })}</div></details></section>`,
+    media: `<section class="card">${header('图片与表情包', '', '', 'folder')}${toggle('从腾讯下载缺失表情包', 'wechat.media.allowStickerCdn', '本机无缓存时按原消息地址下载并校验。')}${toggle('兼容旧版表情包域名', 'wechat.media.allowStickerCdnAlias', '自动映射旧域名并校验摘要。')}</section>`,
   };
 }
 
@@ -968,14 +1011,14 @@ function readerConfigurationCard() {
   const draft = state.readerDraft;
   const accounts = state.readerAccounts ?? [];
   const verified = r?.verified && !readerDirty();
-  return `<section class="card reader-setup">${header('连接自己的微信', '打开匹配微信后，选择账号目录，程序会获取密钥并验证数据库。', '<span class="status-tag ' + (verified ? 'ok' : 'warn') + '">' + (verified ? '已验证' : '待连接') + '</span>', 'folder')}
+  return `<section class="card reader-setup">${header('连接微信数据库', '', '<span class="status-tag ' + (verified ? 'ok' : 'warn') + '">' + (verified ? '已验证' : '待连接') + '</span>', 'folder')}
     <div class="reader-steps"><span>1. 打开微信</span><span>2. 查找账号目录</span><span>3. 连接并验证</span></div>
-    <div class="form-grid"><div class="field full"><label for="reader-path">微信账号目录</label><div class="input-with-button"><input id="reader-path" data-reader="dbPath" value="${escapeHtml(draft.dbPath)}" placeholder="可选择 xwechat_files、账号文件夹或 db_storage"><button class="button" data-browse="folder" data-target="reader-path">${icon('folder')}选择文件夹</button></div><small>不知道目录在哪时，先点击“自动查找账号”。选择文件夹后会自动识别账号。</small></div>
-    <div class="field full"><label for="reader-account">当前账号</label><select id="reader-account" data-reader="myWxid"><option value="">${accounts.length > 1 ? '找到多个账号，请选择当前登录的账号' : '等待识别账号目录'}</option>${accounts.length ? accounts.map(a => `<option value="${escapeHtml(a.dbPath)}" ${draft.dbPath === a.dbPath ? 'selected' : ''}>${escapeHtml(a.myWxid)}${a.ready ? '' : '（等待微信同步）'}</option>`).join('') : draft.myWxid ? `<option value="${escapeHtml(draft.myWxid)}" selected>${escapeHtml(draft.myWxid)}</option>` : ''}</select></div></div>
+    <div class="form-grid"><div class="field full"><label for="reader-path">微信账号目录</label><div class="input-with-button"><input id="reader-path" data-reader="dbPath" value="${escapeHtml(draft.dbPath)}" placeholder="xwechat_files、账号目录或 db_storage"><button class="button" data-browse="folder" data-target="reader-path">${icon('folder')}选择文件夹</button></div><small>不确定路径可先点“自动查找账号”。</small></div>
+    <div class="field full"><label for="reader-account">当前账号</label><select id="reader-account" data-reader="myWxid"><option value="">${accounts.length > 1 ? '请选择当前登录的账号' : '等待识别'}</option>${accounts.length ? accounts.map(a => `<option value="${escapeHtml(a.dbPath)}" ${draft.dbPath === a.dbPath ? 'selected' : ''}>${escapeHtml(a.myWxid)}${a.ready ? '' : '（等待微信同步）'}</option>`).join('') : draft.myWxid ? `<option value="${escapeHtml(draft.myWxid)}" selected>${escapeHtml(draft.myWxid)}</option>` : ''}</select></div></div>
     <div class="button-row space-top"><button class="button" id="detect-reader">${icon('search')}自动查找账号</button><button class="button" id="scan-reader">识别此目录</button><button class="button primary" data-action="reader-connect">${icon('plug')}一键连接并验证</button></div>
     <p class="reader-progress" id="reader-progress" role="status" aria-live="polite"></p><p id="reader-save-error" class="inline-error" role="alert">${escapeHtml(state.readerError)}</p>
-    <details class="advanced"><summary>高级选项：手动填写读取密钥</summary><div class="form-grid"><div class="field full"><label for="reader-key">数据库密钥</label><input id="reader-key" data-reader="decryptKey" value="${escapeHtml(draft.decryptKey)}" type="password" autocomplete="new-password" placeholder="${r?.hasKey ? '已有凭据；留空先验证原值' : '通常无需填写，一键连接会自动获取'}"><small>密钥会在当前电脑安全保存。只在你已经取得有效密钥时填写。</small></div></div><div class="button-row space-top"><button class="button" id="save-reader">验证并保存手动设置</button><button class="button" data-action="reader-check">检查已保存的读取设置</button></div></details>
-    <p class="subtle space-top">获取时请在微信中完成登录；若一直等待，可在微信退出账号后重新登录。验证通过后，继续连接 DSH 并启动服务。</p></section>`;
+    <details class="advanced"><summary>手动填写密钥</summary><div class="form-grid"><div class="field full"><label for="reader-key">数据库密钥</label><input id="reader-key" data-reader="decryptKey" value="${escapeHtml(draft.decryptKey)}" type="password" autocomplete="new-password" placeholder="${r?.hasKey ? '已有凭据，留空沿用' : '通常无需填写'}"><small>仅在本机加密保存。</small></div></div><div class="button-row space-top"><button class="button" id="save-reader">验证并保存</button><button class="button" data-action="reader-check">检查读取设置</button></div></details>
+    </section>`;
 }
 function paintReaderSetup() {
   const running = state.readerConnecting || state.readerScanning || state.job?.state === 'running';
@@ -993,7 +1036,7 @@ function paintReaderSetup() {
   if ($('#reader-save-error')) $('#reader-save-error').textContent = state.readerError || '';
 }
 function pluginPathField() {
-  return `<div class="field full space-top"><label for="plugin-path">DSH 插件目录</label><div class="input-with-button"><input id="plugin-path" value="${escapeHtml(state.deployment?.pluginPath ?? '')}" readonly aria-describedby="plugin-path-help" placeholder="暂时无法获取目录，请刷新后重试"><button class="button" id="copy-plugin-path">复制插件路径</button></div><small id="plugin-path-help">如果在 DSH 中误移除了本项目插件，可在插件页面重新添加此目录，启用后从托盘完整退出并重新打开 DSH。</small></div>`;
+  return `<div class="field full space-top"><label for="plugin-path">DSH 插件目录</label><div class="input-with-button"><input id="plugin-path" value="${escapeHtml(state.deployment?.pluginPath ?? '')}" readonly aria-describedby="plugin-path-help" placeholder="刷新后获取"><button class="button" id="copy-plugin-path">复制路径</button></div><small id="plugin-path-help">在 DSH 插件页添加此目录并启用，再从托盘重开 DSH。</small></div>`;
 }
 async function copyPluginPath(button) {
   button.disabled = true;
@@ -1019,57 +1062,144 @@ async function copyPluginPath(button) {
 function connectionsPage() {
   const r = state.reader;
   state.readerDraft ??= { dbPath: r?.dbPath ?? '', myWxid: r?.myWxid ?? '', decryptKey: '' };
-  return `<div class="section-stack"><section class="card">${header('模型连接', '使用你已在 DSH 中配置的模型。', '', 'plug')}<div class="form-grid">${field('DSH 程序位置', 'runtime.dshDesktop', { full: true, browse: 'exe', placeholder: '选择 DeepSeek Harness.exe', help: '启动时若 DSH 尚未打开，会尝试打开这个程序。' })}${field('模型提供方标识', 'dsh.provider', { help: '与 DSH 中的 provider 标识一致。' })}${field('模型标识', 'dsh.model', { help: '图片理解需要当前模型支持图片输入。' })}</div>${pluginPathField()}<div class="notice plain">${icon('info')}<span>修改模型后：保存设置 → 在诊断页准备配置 → 从托盘完全退出并重新打开 DSH → 重启服务。</span></div></section>
-    <section class="card">${header('微信与读取程序', '选择本机已准备的程序。', '', 'chat')}<div class="form-grid">${field('匹配微信程序位置', 'hook.wechatExecutable', { full: true, browse: 'exe', help: '选择时自动核验版本和发送组件；手动填写路径会在保存时核验。' })}<div class="field"><label for="wechat-client-version">匹配微信版本</label><input id="wechat-client-version" value="${escapeHtml(state.draft?.hook?.expectedVersion ?? state.config?.hook?.expectedVersion ?? '')}" readonly><small>版本由所选程序自动识别，保存后与程序路径一并生效。</small></div>${field('Python 程序位置', 'runtime.python', { full: true, browse: 'exe', help: '选择已有环境的 python.exe，也可填写可用的 Python 命令。' })}</div></section>
-    <section class="card">${header('微信发送方式', '前台模拟输入为实验功能：每次发送会把微信切到前台并模拟键盘，约 1–3 秒。', '', 'chat')}<div class="form-grid">${field('发送后端', 'runtime.sender', { type: 'select', options: [['wechat-hook', '原生发送（Hook）'], ['wechat-input', '前台模拟输入（实验，无 OCR）']], full: true })}${field('模拟输入使用的干净微信', 'input.wechatExecutable', { full: true, browse: 'exe', help: '留空使用当前选定的匹配微信。进程已加载 Hook 或存在代理 DLL 时，需要先退出或换用干净客户端。' })}${field('模拟输入 Python 程序（可选）', 'input.python', { full: true, browse: 'exe', help: '留空使用安装包内置运行环境。源码运行时使用项目独立环境。' })}${field('发送按键', 'input.sendKey', { type: 'select', options: [['enter', 'Enter 发送'], ['ctrl-enter', 'Ctrl+Enter 发送']], help: '需与微信“设置 → 快捷键 → 发送消息”一致。' })}${field('单次桌面操作超时 / 秒', 'input.operationTimeoutMs', { type: 'number', transform: 'seconds', min: 5, max: 30 })}${field('你在用电脑时延后发送 / 秒', 'input.idleMs', { type: 'number', transform: 'seconds', min: 0, max: 30, help: '这段时间内有键鼠操作就稍后再发；0 表示不等待。' })}${toggle('暂停模拟输入自动发送', 'input.paused', '保存后立即暂停新的桌面发送操作。')}${toggle('前台录音发语音（实验）', 'input.voiceSend', '需要匹配微信 4.2.0.12 和 VB-CABLE，仅支持文件传输助手。')}</div><p class="subtle">模拟输入用 Ctrl+F 搜索聊天名称、粘贴正文、按发送键完成发送，不做 OCR，不点鼠标，以数据库回执确认送达。白名单聊天的名称不能出现在其他联系人或群名里，否则拒绝发送，请设置唯一的备注名。输入框里有草稿时不会发送。支持文字和普通文件。切换发送后端后，请完全退出原微信，再从控制台打开匹配微信并重启服务。</p><div class="button-row"><button class="button" data-action="input-setup">检查模拟输入依赖</button><button class="button" data-action="hook-check">检查当前发送方式</button></div><h3 class="input-voice-title">前台录音发语音（实验）</h3><p class="subtle">把合成好的语音播放到 VB-CABLE，同时按住微信的录音键，让微信把它录成一条语音消息。需要微信 4.2.0.12，可发给文件传输助手和已获语音识别插件授权的私聊好友，不支持群聊。发出后用数据库里的新消息、服务器消息 ID 和音频比对确认送达。</p>${inputVoiceUI.card()}</section>
+  return `<div class="section-stack"><section class="card">${header('模型连接', '', '', 'plug')}<div class="form-grid">${field('DSH 程序位置', 'runtime.dshDesktop', { full: true, browse: 'exe', placeholder: 'DeepSeek Harness.exe' })}${field('模型提供方', 'dsh.provider', { help: '与 DSH 中 provider 一致。' })}${field('模型标识', 'dsh.model', { help: '识图需模型支持图片输入。' })}</div>${pluginPathField()}<div class="notice plain">${icon('info')}<span>修改模型后：保存 → 诊断页准备配置 → 托盘重开 DSH → 重启服务。</span></div></section>
+    <section class="card">${header('微信与运行环境', '', '', 'chat')}<div class="form-grid">${field('匹配微信程序', 'hook.wechatExecutable', { full: true, browse: 'exe', help: '选择后自动核验版本。' })}<div class="field"><label for="wechat-client-version">匹配微信版本</label><input id="wechat-client-version" value="${escapeHtml(state.draft?.hook?.expectedVersion ?? state.config?.hook?.expectedVersion ?? '')}" readonly></div>${field('Python 程序位置', 'runtime.python', { full: true, browse: 'exe' })}</div></section>
+    <section class="card">${header('发送方式', '', '', 'chat')}<div class="form-grid">${field('发送后端', 'runtime.sender', { type: 'select', options: [['wechat-hook', '原生发送（Hook）'], ['wechat-input', '前台模拟输入（实验）']], full: true })}${field('模拟输入微信程序', 'input.wechatExecutable', { full: true, browse: 'exe', help: '留空沿用上方微信（需无 Hook）。' })}${field('模拟输入 Python（可选）', 'input.python', { full: true, browse: 'exe', help: '留空使用内置环境。' })}${field('发送按键', 'input.sendKey', { type: 'select', options: [['enter', 'Enter'], ['ctrl-enter', 'Ctrl+Enter']], help: '需与微信发送快捷键一致。' })}${field('操作超时 / 秒', 'input.operationTimeoutMs', { type: 'number', transform: 'seconds', min: 5, max: 30 })}${field('键鼠空闲等待 / 秒', 'input.idleMs', { type: 'number', transform: 'seconds', min: 0, max: 30, help: '0 表示不等待。' })}${toggle('暂停模拟输入发送', 'input.paused', '保存后暂停桌面模拟发送。')}${toggle('前台录音发语音（实验）', 'input.voiceSend', '需微信 4.2.0.12 与 VB-CABLE。')}</div><p class="subtle">模拟输入会切到前台按键发送（约 1–3 秒），聊天备注需唯一，输入框有草稿时不发送。切换后端后请退出微信并重启服务。</p><div class="button-row"><button class="button" data-action="input-setup">检查模拟输入依赖</button><button class="button" data-action="hook-check">检查发送方式</button></div><h3 class="input-voice-title">前台录音发语音（实验）</h3><p class="subtle">通过 VB-CABLE 播放并按住微信录音键发送语音（需微信 4.2.0.12，支持文件传输助手与已授权私聊）。</p>${inputVoiceUI.card()}</section>
     ${readerConfigurationCard()}
-    <section class="card">${header('高级连接选项', '通常无需修改。端口需要互不重复。', '', 'sliders')}<details><summary>展开端口与发送超时设置</summary><div class="form-grid">${field('读取服务端口', 'ports.weflow', { type: 'number', min: 1024, max: 65535 })}${field('消息桥接端口', 'ports.onebot', { type: 'number', min: 1024, max: 65535 })}${field('适配器状态端口', 'ports.adapter', { type: 'number', min: 1024, max: 65535 })}${field('DSH 插件端口', 'ports.dshPlugin', { type: 'number', min: 1024, max: 65535 })}${field('发送后端地址', 'hook.baseUrl', { full: true, help: '必须为本机回环 HTTP 地址，例如 http://127.0.0.1:30001。' })}${field('发送请求超时 / 秒', 'hook.requestTimeoutMs', { type: 'number', transform: 'seconds', min: 1, max: 5, step: 0.1 })}${field('回执等待超时 / 秒', 'hook.receiptTimeoutMs', { type: 'number', transform: 'seconds', min: 1, max: 18, step: 0.1 })}${field('并发发送上限', 'hook.maxConcurrentSends', { type: 'number', min: 1, max: 4, step: 1 })}</div></details></section></div>`;
+    <section class="card">${header('端口与超时', '', '', 'sliders')}<details><summary>展开高级设置</summary><div class="form-grid">${field('读取服务端口', 'ports.weflow', { type: 'number', min: 1024, max: 65535 })}${field('消息桥接端口', 'ports.onebot', { type: 'number', min: 1024, max: 65535 })}${field('适配器端口', 'ports.adapter', { type: 'number', min: 1024, max: 65535 })}${field('DSH 插件端口', 'ports.dshPlugin', { type: 'number', min: 1024, max: 65535 })}${field('发送后端地址', 'hook.baseUrl', { full: true, help: '本机回环 HTTP 地址。' })}${field('发送超时 / 秒', 'hook.requestTimeoutMs', { type: 'number', transform: 'seconds', min: 1, max: 5, step: 0.1 })}${field('回执超时 / 秒', 'hook.receiptTimeoutMs', { type: 'number', transform: 'seconds', min: 1, max: 18, step: 0.1 })}${field('并发发送上限', 'hook.maxConcurrentSends', { type: 'number', min: 1, max: 4, step: 1 })}</div></details></section></div>`;
 }
 function toolsPage() {
   const row = (title, help, action, label = '执行') =>
     `<div class="tool-row"><div><h3>${title}</h3><p>${help}</p></div><button class="button" data-action="${action}">${label}</button></div>`;
-  return `<div class="tool-grid"><section class="card">${header('发送组件', '', '', 'tool')}${row('构建原生发送组件', '需已有匹配源码和 C++ 构建工具。', 'hook-build', '构建')}</section><section class="card">${header('客户端维护', '', '', 'shield')}${row('开启客户端写保护', '备份权限与更新器，并保护所选独立微信程序目录。', 'hook-pin', '开启')}${row('解除客户端写保护', '恢复本轮备份的权限及本轮停用的更新器。', 'hook-unpin', '解除')}<p class="subtle space-top">目录保护不保证旧版微信持续可登录。</p></section><section class="card">${header('依赖维护', '通常只供开发环境使用。', '', 'tool')}${row('安装项目依赖', '使用原安装脚本检查或安装依赖。', 'setup', '安装')}</section></div>`;
+  return `<div class="tool-grid"><section class="card">${header('发送组件', '', '', 'tool')}${row('构建原生发送组件', '需源码与 C++ 构建工具。', 'hook-build', '构建')}</section><section class="card">${header('客户端维护', '', '', 'shield')}${row('开启目录写保护', '保护独立微信目录并停用更新器。', 'hook-pin', '开启')}${row('解除目录写保护', '恢复原权限与更新器。', 'hook-unpin', '解除')}</section><section class="card">${header('依赖维护', '', '', 'tool')}${row('安装项目依赖', '开发环境使用。', 'setup', '安装')}</section></div>`;
 }
 function setupPage() {
-  return `<div class="section-stack"><div class="notice plain">${icon('shield')}<span>此安装包使用独立的本机数据目录。账号、读取凭据和允许的聊天需要由你配置，初始允许的聊天为空。</span></div><p class="subtle"><a class="text-link" href="https://github.com/sourcepro5/WeChatAgent" target="_blank" rel="noopener noreferrer">觉得好用去GitHub上点个star吧 ${icon('arrow')}</a></p><div class="tool-grid setup-grid">
-    <section class="card">${header('检查运行环境', 'Node.js、Python 和读取依赖均已内置。', '', 'check')}<p class="modal-description">不需要安装开发工具或系统 Python。可先检查安装文件是否完整。</p><button class="button" data-action="setup">验证内置环境</button></section>
-    <section class="card">${header('登录匹配微信', '使用连接设置中选择的匹配客户端。', '', 'chat')}<p class="modal-description">打开微信并登录自己的账号，等待消息同步。当前配置的微信版本为 ${escapeHtml(state.config?.hook?.expectedVersion ?? '4.1.10.27')}；如果微信要求升级，请保留提示并检查兼容性。</p><button class="button" data-action="wechat-open">打开微信</button> <button class="button" data-repair-wechat>修复微信连接…</button></section>
+  return `<div class="section-stack"><div class="notice plain">${icon('shield')}<span>首次使用请依次完成微信登录、DSH 连接与数据库验证。</span></div><p class="subtle"><a class="text-link" href="https://github.com/sourcepro5/WeChatAgent" target="_blank" rel="noopener noreferrer">觉得好用去GitHub上点个star吧 ${icon('arrow')}</a></p><div class="tool-grid setup-grid">
+    <section class="card">${header('1. 检查运行环境', '', '', 'check')}<p class="modal-description">运行依赖已内置，可先校验文件完整性。</p><button class="button" data-action="setup">验证内置环境</button></section>
+    <section class="card">${header('2. 登录匹配微信', '', '', 'chat')}<p class="modal-description">打开并登录匹配微信（当前版本 ${escapeHtml(state.config?.hook?.expectedVersion ?? '4.1.10.27')}）。</p><button class="button" data-action="wechat-open">打开微信</button> <button class="button" data-repair-wechat>修复微信连接…</button></section>
     ${dshInstallCard({ header, field, pluginPathField })}
-    </div>${readerConfigurationCard()}<section class="card">${header('启动并选择允许的聊天', '数据库显示“已验证”并完成模型连接后，启动服务。', '', 'power')}<p class="modal-description">启动后，在“允许的聊天”搜索自己的好友或群聊。添加后保存并重启，助手只会处理允许的聊天。</p><div class="button-row"><button class="button primary" data-action="start">启动服务</button><a class="button" href="#chats">选择允许的聊天</a><a class="button" href="#overview">查看连接状态</a></div></section></div>`;
+    </div>${readerConfigurationCard()}<section class="card">${header('启动服务并添加聊天', '', '', 'power')}<p class="modal-description">验证通过后启动服务，在“聊天”页添加允许回复的好友或群聊。</p><div class="button-row"><button class="button primary" data-action="start">启动服务</button><a class="button" href="#chats">管理聊天</a><a class="button" href="#overview">查看概览</a></div></section></div>`;
 }
 async function logsPage() {
   state.logs = await api('/api/logs' + (state.logs?.file ? '?file=' + encodeURIComponent(state.logs.file) : ''));
-  return `<section class="card">${header('本机运行日志', '显示所选文件最近 120 KB 的内容。')}<div class="log-toolbar"><select id="log-file" aria-label="日志文件">${state.logs.files.map(file => `<option ${file === state.logs.file ? 'selected' : ''}>${escapeHtml(file)}</option>`).join('')}</select><input id="log-filter" aria-label="过滤日志" placeholder="筛选关键词"><button class="button" id="export-log">${icon('download')}导出当前日志</button></div><pre class="log-view" id="log-view" tabindex="0">${escapeHtml(state.logs.content || '当前没有日志记录。')}</pre><div class="log-caption"><span>连接令牌与受保护凭据已隐藏</span><button class="link-button" id="reload-log">刷新日志</button></div></section>`;
+  return `<section class="card">${header('运行日志', '最近 120 KB')}<div class="log-toolbar"><select id="log-file" aria-label="日志文件">${state.logs.files.map(file => `<option ${file === state.logs.file ? 'selected' : ''}>${escapeHtml(file)}</option>`).join('')}</select><input id="log-filter" aria-label="过滤日志" placeholder="筛选关键词"><button class="button" id="export-log">${icon('download')}导出日志</button></div><pre class="log-view" id="log-view" tabindex="0">${escapeHtml(state.logs.content || '暂无日志。')}</pre><div class="log-caption"><span>敏感凭据已隐藏</span><button class="link-button" id="reload-log">刷新</button></div></section>`;
 }
 let renderSequence = 0;
-async function renderPage() {
-  if (!state.config) return;
-  const sequence = ++renderSequence;
-  const page = state.page;
-  extensionUI.disposePluginPage();
-  const title = page === 'settings' ? '设置 · ' + SETTINGS_SECTIONS[state.settingsSection ?? 'chat'] : pages[page][0];
-  $('#page-title').textContent = title;
-  $('#breadcrumb-page').textContent = title;
-  $('#page-description').textContent = pages[page][1];
-  document.title = pages[page][0] + ' · WeChatAgent';
-  document
-    .querySelectorAll('[data-page]')
-    .forEach(a =>
-      (page === 'plugin' ? 'extensions' : page) === a.dataset.page
-        ? a.setAttribute('aria-current', 'page')
-        : a.removeAttribute('aria-current'),
-    );
+let settingsRenderSequence = 0;
+// Keep the current surface in place for quick reads. Its controls belong to the
+// old route, so they must not accept clicks while the replacement is pending.
+const loadingTimers = new WeakMap();
+function setLoading(container, pending) {
+  clearTimeout(loadingTimers.get(container));
+  container.inert = pending;
+  if (!pending) {
+    container.removeAttribute('aria-busy');
+    loadingTimers.delete(container);
+    return;
+  }
+  container.setAttribute('aria-busy', 'true');
+  loadingTimers.set(container, setTimeout(() => {
+    container.innerHTML = '<div class="loading-state" role="status">正在读取…</div>';
+  }, 200));
+}
+function syncJobPanelHost() {
+  const panel = $('#job-panel');
+  const dialog = $('#settings-dialog');
+  if (!panel || !dialog) return;
+  const target = dialog.open && !panel.hidden ? dialog : document.body;
+  if (panel.parentElement !== target) target.append(panel);
+}
+function bindLogControls() {
+  $('#log-file')?.addEventListener('change', async event => {
+    state.logs.file = event.target.value;
+    await renderSettingsModal();
+  });
+  $('#log-filter')?.addEventListener('input', event => {
+    const value = event.target.value.toLowerCase();
+    $('#log-view').textContent =
+      state.logs.content
+        .split('\n')
+        .filter(line => line.toLowerCase().includes(value))
+        .join('\n') || '没有匹配的日志。';
+  });
+}
+async function renderSettingsModal() {
+  const dialog = $('#settings-dialog'),
+    body = $('#settings-dialog-body');
+  if (!dialog || !body || !state.config) return;
+  const sequence = ++settingsRenderSequence;
+  const section = state.settingsSection ?? 'chat';
+  $('#settings-dialog-title').textContent = '设置 · ' + (SETTINGS_SECTIONS[section] ?? '聊天默认值');
+  setLoading(body, section === 'logs' || section === 'diagnostics' || (section === 'connections' && !state.reader));
   let markup;
   try {
-    if (['chats', 'settings', 'extensions', 'stickers', 'memory'].includes(page))
-      $('#page-body').innerHTML = '<div class="loading-state">正在读取…</div>';
+    if (section === 'connections' && !state.reader) state.reader = await api('/api/reader-config');
+    markup = await workspaceLayout.settingsPage();
+  } catch (error) {
+    markup = `<section class="card">${empty('暂时无法读取', error.message, '<button class="button" id="retry-settings">重试</button>', 'plug')}</section>`;
+  }
+  if (sequence !== settingsRenderSequence || !state.settingsOpen) return;
+  setLoading(body, false);
+  body.innerHTML = markup;
+  body.scrollTop = 0;
+  updateDraftUI();
+  paintStatus();
+  paintReaderSetup();
+  bindLogControls();
+}
+async function openSettingsModal(section = state.settingsSection ?? 'chat') {
+  const dialog = $('#settings-dialog');
+  if (!dialog) return;
+  state.settingsSection = section;
+  state.settingsOpen = true;
+  document.body.classList.remove('nav-open');
+  paintNavigation();
+  if (!dialog.open) dialog.showModal();
+  $('#settings-button')?.setAttribute('aria-expanded', 'true');
+  syncJobPanelHost();
+  await renderSettingsModal();
+}
+function closeSettingsModal({ restoreHash = true } = {}) {
+  const dialog = $('#settings-dialog');
+  state.settingsOpen = false;
+  setLoading($('#settings-dialog-body'), false);
+  $('#settings-button')?.setAttribute('aria-expanded', 'false');
+  const panel = $('#job-panel');
+  if (panel && panel.parentElement !== document.body) document.body.append(panel);
+  if (dialog?.open) dialog.close();
+  if (restoreHash && consoleRoute(location.hash).page === 'settings') {
+    history.replaceState(null, '', state.backgroundHash || '#overview');
+  }
+}
+async function renderPage({ settingsOnly = false, reuseChats = false } = {}) {
+  if (!state.config) return;
+  if (settingsOnly) {
+    if (state.settingsOpen) await openSettingsModal(state.settingsSection);
+    return;
+  }
+  const sequence = ++renderSequence;
+  const page = state.page === 'settings' ? 'overview' : state.page;
+  extensionUI.disposePluginPage();
+  stickerManagerUI.dispose();
+  const title = pages[page][0];
+  updateText($('#page-title'), title);
+  updateText($('#breadcrumb-page'), title);
+  updateText($('#page-description'), pages[page][1]);
+  document.title = pages[page][0] + ' · WeChatAgent';
+  const activePage = page === 'plugin' ? 'extensions' : page;
+  for (const link of document.querySelectorAll('.sidebar nav a[data-page]')) {
+    const selected = link.dataset.page === activePage;
+    if (selected === (link.getAttribute('aria-current') === 'page')) continue;
+    if (selected) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  const body = $('#page-body');
+  setLoading(body, ['chats', 'extensions', 'stickers', 'memory', 'plugin'].includes(page));
+  let markup;
+  try {
     if (page === 'overview') markup = overviewPage();
-    if (page === 'chats') markup = await chatsPage();
+    if (page === 'chats') markup = await workspaceLayout.chatsPage({ reuseChats });
     if (page === 'roles') markup = rolesPage();
-    if (page === 'settings') {
-      if (state.settingsSection === 'connections' && !state.reader) state.reader = await api('/api/reader-config');
-      markup = await workspaceLayout.settingsPage();
-    }
     if (page === 'extensions')
       markup =
         state.capabilitySection === 'catalog' ? await extensionUI.page() : await workspaceLayout.capabilityPage();
@@ -1084,9 +1214,12 @@ async function renderPage() {
     markup = `<section class="card">${empty('暂时无法读取', error.message, '<button class="button" id="retry-page">重试</button><a class="button" href="#overview">前往概览</a>', 'plug')}</section>`;
   }
   if (sequence !== renderSequence || state.page !== page) return;
+  setLoading(body, false);
+  if (markup == null) return;
   if (page === 'setup')
-    markup += `<section class="card process-recovery-card">${header('端口与进程排查', '遇到端口占用、其他微信实例或连接失败时，先检查正在运行的进程。', '', 'tool')}<p class="card-description">检查不会停止程序。只有选中具体进程并再次确认后才会停止；随后可重新打开微信或 DSH，再重试配置。</p><button class="button" data-process-recovery>${icon('search')}检查端口与进程</button></section>`;
-  $('#page-body').innerHTML = markup;
+    markup += `<section class="card process-recovery-card">${header('端口与进程排查', '', '', 'tool')}<p class="card-description">遇端口占用或连接异常时可检查相关进程，不会自动停止程序。</p><button class="button" data-process-recovery>${icon('search')}检查端口与进程</button></section>`;
+  body.innerHTML = markup;
+  state.backgroundRendered = true;
   updateDraftUI();
   paintStatus();
   paintReaderSetup();
@@ -1119,18 +1252,8 @@ async function renderPage() {
     updateDraftUI();
     paintRoleOutline();
   });
-  $('#log-file')?.addEventListener('change', async event => {
-    state.logs.file = event.target.value;
-    await renderPage();
-  });
-  $('#log-filter')?.addEventListener('input', event => {
-    const value = event.target.value.toLowerCase();
-    $('#log-view').textContent =
-      state.logs.content
-        .split('\n')
-        .filter(line => line.toLowerCase().includes(value))
-        .join('\n') || '没有匹配的日志。';
-  });
+  if (state.settingsOpen) await openSettingsModal(state.settingsSection);
+  else if ($('#settings-dialog')?.open) closeSettingsModal({ restoreHash: false });
 }
 async function refreshStatus() {
   if (state.closed || state.shuttingDown) return;
@@ -1139,7 +1262,10 @@ async function refreshStatus() {
     $('#connection-error').hidden = true;
     paintStatus();
     if (state.status.activeJob) {
-      if (!state.job || state.job.id !== state.status.activeJob.id) $('#job-panel').hidden = false;
+      if (!state.job || state.job.id !== state.status.activeJob.id) {
+        $('#job-panel').hidden = false;
+        syncJobPanelHost();
+      }
       state.job = state.status.activeJob;
       paintJob();
       pollJob();
@@ -1148,7 +1274,7 @@ async function refreshStatus() {
       paintJob();
     }
   } catch (error) {
-    $('#connection-label').innerHTML = '<i class="dot failed"></i><span>控制台未连接</span>';
+    updateMarkup($('#connection-label'), '<i class="dot failed"></i><span>控制台未连接</span>');
     $('#connection-label').title = '无法连接本机控制台，点击查看详情。';
     $('#connection-label').setAttribute('aria-label', '控制台未连接，查看详情');
     showError(error.message + ' 若后台控制台已关闭，请重新双击控制台入口。');
@@ -1230,6 +1356,7 @@ function scheduleJobAutoHide() {
     if (state.job?.state !== 'succeeded' || panel.hidden) return;
     if (panel.matches(':hover') || panel.contains(document.activeElement)) return scheduleJobAutoHide();
     panel.hidden = true;
+    syncJobPanelHost();
   }, 4000);
 }
 let jobPolling = false;
@@ -1261,8 +1388,8 @@ async function pollJob() {
           $('#setup-banner').hidden = state.reader.verified;
         }
       } else if (state.job.state === 'failed') state.readerError = state.job.message;
-      if (state.page === 'setup' || (state.page === 'settings' && state.settingsSection === 'connections'))
-        await renderPage();
+      if (state.page === 'setup') await renderPage();
+      else if (state.settingsOpen && state.settingsSection === 'connections') await renderSettingsModal();
     }
     await refreshStatus();
     if (state.job?.state === 'succeeded' && !$('#job-panel').hidden) scheduleJobAutoHide();
@@ -1292,6 +1419,7 @@ async function runAction(action, conversationKey) {
       state.job = await api('/api/jobs', body);
       state.jobBody = body;
       $('#job-panel').hidden = false;
+      syncJobPanelHost();
       paintJob();
       pollJob();
     } catch (error) {
@@ -1383,6 +1511,7 @@ async function persistReader(autoKey = true) {
     });
     state.jobBody = { action: 'reader-connect', autoKey };
     $('#job-panel').hidden = false;
+    syncJobPanelHost();
     paintJob();
     await pollJob();
     if (state.job?.state !== 'succeeded') throw new Error(state.job?.message || '连接尚未完成，请查看操作记录。');
@@ -1417,7 +1546,13 @@ async function load() {
       currentRoute = { page: 'setup' };
     }
     actions.setup = ['检查内置依赖', '验证安装包内置的运行环境，无需安装系统 Python。'];
-    $('.version').textContent = deployment.version + ' · 关闭窗口收起到托盘';
+    const versionLabel = String(deployment.version ?? '0.4.0').replace(/^v?/i, 'v');
+    $('.version').textContent = versionLabel;
+    const updateTrigger = $('#check-updates');
+    if (updateTrigger) {
+      updateTrigger.title = '关闭窗口收起到托盘 · 点击检查更新';
+      updateTrigger.setAttribute('aria-label', `当前版本 ${versionLabel}，点击检查更新`);
+    }
   }
   await renderPage();
   await refreshStatus();
@@ -1445,7 +1580,7 @@ document.addEventListener('change', event => {
   if (event.target.id === 'chat-mode-filter') {
     state.chatModeFilter = event.target.value;
     state.chatQuery = $('#chat-search-query').value;
-    renderPage();
+    renderPage({ reuseChats: true });
   }
 });
 document.addEventListener('input', event => {
@@ -1537,7 +1672,7 @@ document.addEventListener('change', event => {
     updateDraftUI();
   }
 });
-document.addEventListener('click', event => {
+document.addEventListener('click', async event => {
   const button = event.target.closest('button');
   if (!button) return;
   if (
@@ -1567,8 +1702,8 @@ document.addEventListener('click', event => {
   if (button.dataset.browse) return browse(button);
   if (button.dataset.mode) {
     state.draft.wechat.wake_mode = button.dataset.mode;
-    const selector = state.page === 'overview' ? '#overview-mode' : '#behavior-mode';
-    $(selector).innerHTML = modeSelector();
+    const target = $('#behavior-mode') ?? $('#overview-mode');
+    if (target) target.innerHTML = modeSelector();
     updateDraftUI();
     return;
   }
@@ -1577,19 +1712,19 @@ document.addEventListener('click', event => {
     return;
   }
   if (button.dataset.addChatKind) return addChats(button.dataset.addChatKind);
-  if (button.dataset.chatSelect) {
-    state.selectedChat = button.dataset.chatSelect;
-    renderPage();
-    return;
-  }
-  if (button.dataset.chatDetailTab) {
-    state.chatDetailTab = button.dataset.chatDetailTab;
-    renderPage();
+  if (button.dataset.chatSelect || button.dataset.chatDetailTab) {
+    const key = button.dataset.chatSelect ?? state.selectedChat;
+    const tab = button.dataset.chatDetailTab ?? state.chatDetailTab ?? 'summary';
+    if (!(await workspaceLayout.selectChatDetail(key, tab))) {
+      state.selectedChat = key;
+      state.chatDetailTab = tab;
+      await renderPage();
+    }
     return;
   }
   if (button.dataset.kind) {
     state.chatKind = button.dataset.kind;
-    renderPage();
+    renderPage({ reuseChats: true });
     return;
   }
   if (button.dataset.rebindGroup) return reconnectGroup(button.dataset.rebindGroup);
@@ -1629,7 +1764,8 @@ document.addEventListener('click', event => {
     window.desktop?.openPluginFolder().catch(() => toast('无法打开插件目录。'));
     return;
   }
-  if (['retry-page', 'reload-log'].includes(button.id)) return renderPage();
+  if (button.id === 'retry-page') return renderPage();
+  if (['retry-settings', 'reload-log'].includes(button.id)) return renderSettingsModal();
   if (button.id === 'export-log') {
     if (window.desktop) {
       window.desktop
@@ -1666,16 +1802,52 @@ document.addEventListener('click', event => {
     );
   }
 });
-$('#save-button').addEventListener('click', saveAll);
-$('#discard-button').addEventListener('click', () =>
+function discardDrafts() {
   confirmAction('放弃未保存的更改', '已保存的设置和人格不会受影响。', '放弃更改', () => {
     state.draft = structuredClone(state.config);
     state.roleDrafts.clear();
     state.readerDraft = null;
     renderPage();
     updateDraftUI();
-  }),
-);
+  });
+}
+$('#save-button').addEventListener('click', saveAll);
+$('#discard-button').addEventListener('click', discardDrafts);
+$('#settings-save-button')?.addEventListener('click', saveAll);
+$('#settings-discard-button')?.addEventListener('click', discardDrafts);
+$('#settings-button')?.addEventListener('click', () => {
+  if ($('#settings-dialog')?.open) closeSettingsModal({ restoreHash: true });
+  else {
+    const target = '#settings/' + (state.settingsSection ?? 'chat');
+    if (location.hash === target) void openSettingsModal(state.settingsSection ?? 'chat');
+    else location.hash = target;
+  }
+});
+$('#annual-report-button')?.addEventListener('click', () => {
+  void annualReportDeck.open();
+});
+$('#settings-dialog-close')?.addEventListener('click', () => $('#settings-dialog').close());
+$('#settings-dialog')?.addEventListener('close', () => {
+  $('#settings-dialog').returnValue = '';
+  closeSettingsModal({ restoreHash: true });
+});
+if (!('closedBy' in HTMLDialogElement.prototype)) {
+  const settingsDialog = $('#settings-dialog');
+  if (settingsDialog) {
+    const outside = event => {
+      const r = settingsDialog.getBoundingClientRect();
+      return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    settingsDialog.addEventListener('pointerdown', event => {
+      pressedOutside = event.target === settingsDialog && outside(event);
+    });
+    settingsDialog.addEventListener('pointerup', event => {
+      if (pressedOutside && outside(event)) settingsDialog.close();
+      pressedOutside = false;
+    });
+  }
+}
 $('#modal-close').addEventListener('click', closeModal);
 $('#modal').addEventListener('cancel', event => {
   event.preventDefault();
@@ -1695,11 +1867,13 @@ $('#modal').addEventListener('click', event => {
 });
 $('#job-close').addEventListener('click', () => {
   $('#job-panel').hidden = true;
+  syncJobPanelHost();
   if (state.job?.state === 'running') toast('操作继续在后台执行，完成后可刷新查看结果。');
 });
 $('#activity-button').addEventListener('click', () => {
   if (state.job) {
     $('#job-panel').hidden = false;
+    syncJobPanelHost();
     paintJob();
   }
 });
@@ -1767,8 +1941,17 @@ if (window.desktop) {
   document.body.classList.add('desktop-mode');
   $('.brand span').textContent = '桌面应用';
   $('.breadcrumb > span:first-of-type').textContent = 'WeChatAgent';
-  $('.version').textContent = '0.4.0 · 关闭窗口收起到托盘';
-  $('#quit-console').textContent = '退出应用';
+  $('.version').textContent = 'v0.4.0';
+  const updateTrigger = $('#check-updates');
+  if (updateTrigger) {
+    updateTrigger.title = '关闭窗口收起到托盘 · 点击检查更新';
+    updateTrigger.setAttribute('aria-label', '当前版本 v0.4.0，点击检查更新');
+  }
+  const quitButton = $('#quit-console');
+  if (quitButton) {
+    quitButton.setAttribute('aria-label', '退出应用');
+    quitButton.title = '退出应用';
+  }
 }
 document.addEventListener('click', event => {
   if (
@@ -1781,13 +1964,25 @@ document.addEventListener('click', event => {
   }
 });
 window.addEventListener('hashchange', async () => {
-  pageScroll.set(routeKey(currentRoute), window.scrollY);
+  const next = consoleRoute(location.hash);
+  if (next.page === 'settings') {
+    selectRoute(location.hash);
+    if (!state.backgroundRendered) await renderPage();
+    else await renderPage({ settingsOnly: true });
+    return;
+  }
+  const scroller = $('#workspace-scroll');
+  pageScroll.set(routeKey(currentRoute), scroller ? scroller.scrollTop : window.scrollY);
   selectRoute(location.hash);
   const selectedRoute = routeKey(currentRoute);
   document.body.classList.remove('nav-open');
   paintNavigation();
-  await renderPage();
-  if (routeKey(currentRoute) === selectedRoute) window.scrollTo(0, pageScroll.get(selectedRoute) ?? 0);
+  await renderPage({ reuseChats: next.page === 'chats' && !next.detail && state.chatDetailTab !== 'usage' });
+  if (routeKey(currentRoute) === selectedRoute) {
+    const top = pageScroll.get(selectedRoute) ?? 0;
+    if (scroller) scroller.scrollTo(0, top);
+    else window.scrollTo(0, top);
+  }
 });
 document.addEventListener('click', event => {
   for (const menu of document.querySelectorAll('.action-menu[open]'))
@@ -2002,11 +2197,15 @@ function jumpInEditor(editor, offset) {
 // ---------- 较长的帮助文字默认收起 ----------
 // 超过两行的说明收起为两行，可点击"展开说明"查看全文，避免设置页满屏小字
 function clampLongHelp(root) {
-  for (const note of root.querySelectorAll('.field > small, .switch-row p')) {
-    if (note.dataset.clamp) continue;
+  const notes = [...root.querySelectorAll('.field > small, .switch-row p')].filter(note => !note.dataset.clamp);
+  for (const note of notes) {
     note.dataset.clamp = 'checked';
     note.classList.add('help-clamped');
-    if (note.scrollHeight <= note.clientHeight + 1) {
+  }
+  // Read the entire batch before changing classes or inserting buttons.
+  const overflow = notes.map(note => note.scrollHeight > note.clientHeight + 1);
+  for (const [index, note] of notes.entries()) {
+    if (!overflow[index]) {
       note.classList.remove('help-clamped');
       continue;
     }
@@ -2023,7 +2222,7 @@ function clampLongHelp(root) {
     note.after(more);
   }
 }
-for (const id of ['page-body', 'modal-content']) {
+for (const id of ['page-body', 'modal-content', 'settings-dialog-body']) {
   const root = document.getElementById(id);
   if (root) new MutationObserver(() => clampLongHelp(root)).observe(root, { childList: true });
 }
