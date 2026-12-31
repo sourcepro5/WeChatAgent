@@ -48,3 +48,21 @@ test('reopening the extension page still renders the complete catalog',async t=>
   const f=fixture(t);
   assertCards(await f.ui.page(),f.catalog);assertCards(await f.ui.page(),f.catalog);
 });
+
+test('slow optional services run together and an earlier catalog cannot replace the latest one', async t => {
+  let release, calls = 0;
+  const delayed = new Promise(resolve => { release = resolve; });
+  const f = fixture(t, { dshCatalog: async () => {
+    if (++calls === 1) await delayed;
+    return { skills: [], tools: [] };
+  } });
+  const first = f.ui.page();
+  await nextTurn();
+  try {
+    assert(f.requests.includes('/api/meme-library-status'));
+    assertCards(await f.ui.page(), f.catalog);
+  } finally {
+    release();
+  }
+  assert.equal(await first, null);
+});

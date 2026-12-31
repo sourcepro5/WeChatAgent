@@ -32,6 +32,32 @@ test('offline DSH leaves contact settings available and never invents a session'
  const f=fixture({offline:true}),before=JSON.stringify(f.state.config),html=await f.ui.chatsPage();assert.equal([...html.matchAll(/data-chat-select=/g)].length,2);assert.match(html,/任务与用量暂不可用/);assert.match(html,/初始化此聊天/);assert(!html.includes('native-123'));assert.equal(JSON.stringify(f.state.config),before);
 });
 
+test('quick chat navigation reuses fresh listings and invalidates them after an account or configuration change', async t => {
+  const f = fixture();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const read = () => f.ui.chatsPage({ reuseChats: true });
+  const listings = () => f.requests.filter(request => request.route === '/api/sessions').length;
+  await read();
+  f.state.chatKind = 'groups';
+  const html = await read();
+  assert.match(html, /data-chat-select="wechat:group:456"/);
+  assert.doesNotMatch(html, /data-chat-select="wechat:private:123"/);
+  assert.equal(listings(), 1);
+  f.state.config = structuredClone(f.state.config);
+  await read();
+  assert.equal(listings(), 2);
+  now += 5001;
+  await read();
+  assert.equal(listings(), 3);
+  await f.ui.chatsPage();
+  assert.equal(listings(), 4);
+  const offline = fixture({ offline: true });
+  await offline.ui.chatsPage();
+  await offline.ui.chatsPage({ reuseChats: true });
+  assert.equal(offline.requests.filter(request => request.route === '/api/sessions').length, 2);
+});
+
 test('memory shortcuts keep the selected saved chat and do not expose unsaved group drafts',async()=>{
  const f=fixture();f.state.selectedChat=group;let html=await f.ui.chatsPage();assert(html.includes('data-memory-open="'+group+'"'));assert(html.includes('data-memory-section="members"'));
  f.state.draft.wechat.whitelist.groups.push('789');f.state.selectedChat='wechat:group:789';html=await f.ui.chatsPage();assert(!html.includes('data-memory-open='));
@@ -66,4 +92,23 @@ test('usage tab shows current context against the compaction threshold as a mete
  const offHtml=await off.ui.chatsPage();
  assert.match(offHtml,/此聊天已关闭自动压缩/);
  assert(!offHtml.includes('usage-meter'));
+});
+test('sidebar footer pairs settings and quit controls while folding update checks into version and settings',async()=>{
+ const html=fs.readFileSync('public/console/index.html','utf8');
+ assert.match(html,/<button type="button" class="version-check" id="check-updates"[^>]*><span class="version">v0\.4\.0<\/span><span class="update-dot" hidden aria-hidden="true"><\/span><\/button>/);
+ assert.match(html,/<button type="button" class="settings-trigger" id="settings-button"[^>]*><svg aria-hidden="true"><use href="\/icons\.svg#gear"><\/use><\/svg><span>设置<\/span><\/button>/);
+ assert.match(html,/<button type="button" class="icon-button quit-trigger" id="quit-console" aria-label="退出控制台"[^>]*><svg aria-hidden="true"><use href="\/icons\.svg#power"><\/use><\/svg><\/button>/);
+ assert(!html.includes('sidebar-bottom-links'));
+ const f=fixture();f.state.settingsSection='appearance';f.state.root='E:/fixture';
+ const appearance=await f.ui.settingsPage();
+ assert.match(appearance,/data-layout-control="check-updates"[^>]*>检查更新<\/button>/);
+});
+test('workspace scrolls inside content container below topbar without a root edge scrollbar strip',()=>{
+ const html=fs.readFileSync('public/console/index.html','utf8');
+ const glassCss=fs.readFileSync('public/console/liquid-glass.css','utf8');
+ const glassJs=fs.readFileSync('public/console/liquid-glass.js','utf8');
+ assert.match(html,/<div class="workspace-scroll" id="workspace-scroll">\s*<main id="content"/);
+ assert(!glassCss.includes('--lg-wall-strip'));
+ assert(!glassCss.includes('body.desktop-mode::-webkit-scrollbar'));
+ assert(!glassJs.includes('installWallpaperUnderScrollbar'));
 });

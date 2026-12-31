@@ -26,7 +26,7 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
       const a = state.config.wechat.dshAccess?.chats?.[key];
       return a?.mode === 'native' || a?.skills?.length || a?.tools?.length;
     }).length;
-    return `<section class="card"><div class="card-header"><div><h2>DSH 技能与工具</h2><p class="card-description">在 DSH 安装与管理能力，在每个会话里独立分配。新添加的聊天默认不分配技能或插件工具。</p></div><button class="button" data-action="dsh-open">打开 DSH</button></div><div class="capability-overview"><span class="status-tag ${catalog ? 'ok' : 'warn'}">${catalog ? 'DSH 已连接' : 'DSH 未连接'}</span><span>${catalog ? `${catalog.plugins?.filter(item => item.kind === 'plugin').length ?? 0} 个插件 · ${catalog.skills.length} 个技能 · ${catalog.tools.length} 个工具` : '连接后可读取可用能力；已保存的分配会保留。'}</span><span>${assigned} / ${keys().length} 个聊天已分配能力</span></div><div class="button-row space-top"><a class="button" href="#chats">${icon('users')}为聊天分配能力</a><a class="text-link" href="#chats">管理聊天与会话 ${icon('arrow')}</a></div></section>`;
+    return `<section class="card"><div class="card-header"><div><h2>DSH 技能与工具</h2></div><button class="button" data-action="dsh-open">打开 DSH</button></div><div class="capability-overview"><span class="status-tag ${catalog ? 'ok' : 'warn'}">${catalog ? 'DSH 已连接' : 'DSH 未连接'}</span><span>${catalog ? `${catalog.plugins?.filter(item => item.kind === 'plugin').length ?? 0} 个插件 · ${catalog.skills.length} 个技能 · ${catalog.tools.length} 个工具` : '连接后可读取可用能力。'}</span><span>${assigned} / ${keys().length} 个聊天已分配能力</span></div><div class="button-row space-top"><a class="button" href="#chats">${icon('users')}为聊天分配能力</a><a class="text-link" href="#chats">管理聊天与会话 ${icon('arrow')}</a></div></section>`;
   }
 
   async function dialog(key, initialTab = 'settings') {
@@ -97,8 +97,8 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
         ['assistant', '助手模式'],
       ],
       settings.workMode,
-      '两种模式各自保留 DSH 上下文，切回即可继续原历史。按本聊天的能力配置执行任务；群聊默认唤醒后执行。审批方式可在能力与权限中选择。',
-    )}<div id="chat-assistant-access" class="field full" ${settings.workMode === 'assistant' ? '' : 'hidden'}>${key.includes(':group:') ? `<div class="switch-row"><div><strong>群友聊天与管理员任务</strong><p>所有群友都能按本群回复方式聊天；只有指定管理员能调用工具、技能、联网、文件和任务控制。两种通道独立保存上下文。</p></div><span hidden><input type="checkbox" id="chat-adminOnly" ${settings.adminOnly ? 'checked' : ''} disabled></span></div>` : '<p>私聊助手仅允许指定管理员使用。</p>'}<div class="switch-row"><div><label for="chat-fileTransfer">微信文件收发</label><p>允许当前聊天接收文件并回传当前 DSH 工作区中的成果，单个文件最多 50 MB。电脑微信需已下载完整文件；文件内容不会自动执行。</p></div><label class="switch-control"><input type="checkbox" role="switch" id="chat-fileTransfer" ${settings.fileTransfer ? 'checked' : ''}><span class="switch-track"></span></label></div><p id="chat-admin-notice" class="card-description" role="status"></p><a class="text-link" id="chat-admin-settings" href="#settings/assistant">在助手设置中管理管理员名单</a></div>${select('persona', '人格', [['', `跟随默认（${saved.config.persona.default}）`], ...state.roles.map(role => [role.name, role.name])], settings.persona ?? '', '人格在 WeChatAgent 管理；更改后需重启服务。')}${
+      '两种模式各自保留上下文历史。',
+    )}<div id="chat-assistant-access" class="field full" ${settings.workMode === 'assistant' ? '' : 'hidden'}>${key.includes(':group:') ? `<div class="switch-row"><div><strong>群友聊天与管理员任务</strong><p>群友可普通聊天，仅管理员可执行工具与任务。</p></div><span hidden><input type="checkbox" id="chat-adminOnly" ${settings.adminOnly ? 'checked' : ''} disabled></span></div>` : '<p>私聊助手仅限管理员使用。</p>'}<div class="switch-row"><div><label for="chat-fileTransfer">微信文件收发</label><p>允许收发文件，单文件上限 50 MB。</p></div><label class="switch-control"><input type="checkbox" role="switch" id="chat-fileTransfer" ${settings.fileTransfer ? 'checked' : ''}><span class="switch-track"></span></label></div><p id="chat-admin-notice" class="card-description" role="status"></p><a class="text-link" id="chat-admin-settings" href="#settings/assistant">管理管理员名单</a></div>${select('persona', '人格', [['', `跟随默认（${saved.config.persona.default}）`], ...state.roles.map(role => [role.name, role.name])], settings.persona ?? '', '修改后需重启服务。')}${
       key.includes(':group:')
         ? select(
             'mode',
@@ -112,7 +112,7 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
               ['mention', '唤醒后回复'],
             ],
             settings.mode,
-            '仅在此群生效，保存后应用到后续消息。',
+            '',
           )
         : ''
     }${select(
@@ -133,7 +133,7 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
         ['off', '关闭'],
       ],
       settings.search === null ? null : settings.search ? 'on' : 'off',
-      '聊天模式下联网关闭会限制外部能力；助手模式的文件、终端等工具由单独授权与 DSH 审批控制。',
+      '',
     )}${select(
       'proactive',
       '主动聊天',
@@ -142,15 +142,15 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
         ['on', '开启'],
       ],
       settings.proactive ? 'on' : 'off',
-      `总开关当前${w.proactive?.enabled ? '开启' : '关闭'}，还需符合回复设置中的时间与间隔。`,
+      `总开关当前${w.proactive?.enabled ? '开启' : '关闭'}。`,
     )}<div class="field full" id="proactive-once">
       <label for="chat-proactive-hint">本次提示（可选）</label>
       <textarea id="chat-proactive-hint" rows="2" maxlength="500" placeholder="例如：聊聊周末的计划，语气轻松一点。留空则自由发挥。"></textarea>
       <div class="button-row"><button type="button" class="button" id="chat-proactive-once">立即主动聊天一次</button>
       <button type="button" class="button primary" id="chat-proactive-confirm" hidden>确认触发</button></div>
       <small id="chat-proactive-status" role="status" aria-live="polite"></small>
-    </div><div class="field"><label for="chat-context">上下文压缩阈值 / token</label><input id="chat-context" data-chat-field="context" type="number" min="0" max="2000000" step="1" value="${settings.context ?? ''}" placeholder="继承 ${w.context?.maxTokens ?? 100000}"><small>留空继承默认，0 关闭；启用值至少 4,000。总开关当前${w.context?.enabled ? '开启' : '关闭'}。</small></div></div>`;
-    const body = `<form id="chat-settings-form" novalidate><p class="conversation-identity"><span class="status-tag ok">${key.includes(':group:') ? '群聊' : '好友'}</span><span class="mono">ID ${esc(key.split(':').at(-1))}</span><span>设置仅用于此聊天，重新初始化上下文后仍保留。</span></p><div class="conversation-tabs" role="tablist" aria-label="会话设置类别"><button type="button" role="tab" id="chat-tab-settings" aria-controls="chat-panel-settings" data-chat-tab="settings">基本设置</button><button type="button" role="tab" id="chat-tab-access" aria-controls="chat-panel-access" data-chat-tab="access">能力与权限 <span id="chat-access-count"></span></button></div><div class="conversation-scroll"><section id="chat-panel-settings" role="tabpanel" aria-labelledby="chat-tab-settings">${settingsPanel}</section><section id="chat-panel-access" role="tabpanel" aria-labelledby="chat-tab-access"><p class="modal-description">技能提供任务说明；工具按 DSH 真实插件名称分组，实际操作需勾选组内的具体工具。先保存助手模式并初始化会话，再刷新清单以选择文件、终端等工具。可选择使用 DSH 可用能力，或保留逐项授权。助手模式会按管理员开关和真实发送者核验权限；关闭群管理员模式后，群成员可使用本群授权能力。原生权限与审批继续生效。</p><div id="assistant-capability-profile" class="form-grid" ${settings.workMode === 'assistant' ? '' : 'hidden'}><div class="field full"><label for="chat-native-preset">DSH 任务预设</label><select id="chat-native-preset">${[...new Map([['wechat-assistant', { id: 'wechat-assistant', name: '微信助手（默认）' }], ...(catalog?.presets ?? []).map(item => [item.id, item]), ...(selected.preset ? [[selected.preset, { id: selected.preset, name: selected.preset }]] : [])]).values()].map(item => '<option value="' + esc(item.id) + '" ' + ((selected.preset ?? 'wechat-assistant') === item.id ? 'selected' : '') + '>' + esc(item.name) + '</option>').join('')} </select><small>选用 DSH 已安装的任务预设，例如 standard。更改后会建立保留历史的续接会话，旧会话归档；所有工具仍经过本聊天权限检查。</small></div><div class="field full"><label for="chat-access-mode">助手能力配置</label><select id="chat-access-mode"><option value="custom" ${selected.mode !== 'native' ? 'selected' : ''}>逐项授权（保留当前勾选）</option><option value="native" ${selected.mode === 'native' ? 'selected' : ''}>使用 DSH 可用能力</option></select><small>使用当前助手 Agent 能访问的 DSH 工具与技能；以后新安装的能力也会随 DSH 更新。原生权限与审批继续生效，纯界面插件不属于可执行工具。</small></div><div class="field"><label for="chat-task-timeout">任务时限（分钟）</label><input id="chat-task-timeout" type="number" min="5" max="120" value="${selected.timeoutMinutes ?? 30}"></div><div class="field"><label for="chat-tool-limit">工具调用上限</label><input id="chat-tool-limit" type="number" min="10" max="1000" value="${selected.toolLimit ?? 200}"></div><div class="field full"><label><input id="chat-remote-approval" type="checkbox" ${selected.remoteApproval ? 'checked' : ''}>允许指定管理员通过微信确认原生审批</label><small>每次审批展示具体操作，回复一次性编号确认；默认仍在 DSH 本机审批。过期、撤权或无法完整展示的操作不会获得微信批准。</small></div><p class="card-description full">微信命令：助手帮助、助手能力、任务列表、任务状态、取消任务、继续任务、工作区列表。状态和取消不会排在模型任务之后。</p></div><div class="capability-toolbar"><input id="chat-capability-search" type="search" aria-label="搜索插件、技能或工具" placeholder="搜索插件、技能或工具"><label><input type="checkbox" id="chat-selected-only">仅看已选</label><button type="button" class="button small" id="chat-catalog-refresh">刷新清单</button></div><p id="chat-catalog-status" class="card-description" role="status"></p><div id="chat-capability-options"></div><p id="chat-capability-empty" class="empty-state" hidden>没有匹配的技能或工具，试试其他关键词。</p></section></div><div class="conversation-footer"><p id="chat-save-error" class="extension-error" role="alert" hidden></p><div id="chat-discard-prompt" class="notice" hidden><span>此会话有未保存的修改。</span><button class="button small" type="button" id="chat-keep-editing">继续编辑</button><button class="button small" type="button" id="chat-discard">放弃修改</button></div><div class="conversation-save-row"><span id="chat-save-state" class="subtle" role="status"></span><div class="button-row"><button class="button" type="button" data-close>取消</button><button class="button primary" type="submit">保存此会话</button></div></div></div></form>`;
+    </div><div class="field"><label for="chat-context">上下文压缩阈值 / token</label><input id="chat-context" data-chat-field="context" type="number" min="0" max="2000000" step="1" value="${settings.context ?? ''}" placeholder="继承 ${w.context?.maxTokens ?? 100000}"><small>留空继承默认，0 关闭，启用至少 4,000。</small></div></div>`;
+    const body = `<form id="chat-settings-form" novalidate><p class="conversation-identity"><span class="status-tag ok">${key.includes(':group:') ? '群聊' : '好友'}</span><span class="mono">ID ${esc(key.split(':').at(-1))}</span></p><div class="conversation-tabs" role="tablist" aria-label="会话设置类别"><button type="button" role="tab" id="chat-tab-settings" aria-controls="chat-panel-settings" data-chat-tab="settings">基本设置</button><button type="button" role="tab" id="chat-tab-access" aria-controls="chat-panel-access" data-chat-tab="access">能力与权限 <span id="chat-access-count"></span></button></div><div class="conversation-scroll"><section id="chat-panel-settings" role="tabpanel" aria-labelledby="chat-tab-settings">${settingsPanel}</section><section id="chat-panel-access" role="tabpanel" aria-labelledby="chat-tab-access"><div id="assistant-capability-profile" class="form-grid" ${settings.workMode === 'assistant' ? '' : 'hidden'}><div class="field full"><label for="chat-native-preset">DSH 任务预设</label><select id="chat-native-preset">${[...new Map([['wechat-assistant', { id: 'wechat-assistant', name: '微信助手（默认）' }], ...(catalog?.presets ?? []).map(item => [item.id, item]), ...(selected.preset ? [[selected.preset, { id: selected.preset, name: selected.preset }]] : [])]).values()].map(item => '<option value="' + esc(item.id) + '" ' + ((selected.preset ?? 'wechat-assistant') === item.id ? 'selected' : '') + '>' + esc(item.name) + '</option>').join('')} </select><small>切换预设会新建续接会话并归档旧会话。</small></div><div class="field full"><label for="chat-access-mode">助手能力配置</label><select id="chat-access-mode"><option value="custom" ${selected.mode !== 'native' ? 'selected' : ''}>逐项授权</option><option value="native" ${selected.mode === 'native' ? 'selected' : ''}>使用 DSH 可用能力</option></select><small>可逐项勾选，或直接同步 DSH 当前可用能力。</small></div><div class="field"><label for="chat-task-timeout">任务时限（分钟）</label><input id="chat-task-timeout" type="number" min="5" max="120" value="${selected.timeoutMinutes ?? 30}"></div><div class="field"><label for="chat-tool-limit">工具调用上限</label><input id="chat-tool-limit" type="number" min="10" max="1000" value="${selected.toolLimit ?? 200}"></div><div class="field full"><label><input id="chat-remote-approval" type="checkbox" ${selected.remoteApproval ? 'checked' : ''}>允许管理员在微信中确认审批</label><small>默认在 DSH 本机审批，开启后可回复编号确认。</small></div><p class="card-description full">微信命令：助手帮助、助手能力、任务列表、任务状态、取消任务、继续任务、工作区列表。</p></div><div class="capability-toolbar"><input id="chat-capability-search" type="search" aria-label="搜索插件、技能或工具" placeholder="搜索插件、技能或工具"><label><input type="checkbox" id="chat-selected-only">仅看已选</label><button type="button" class="button small" id="chat-catalog-refresh">刷新清单</button></div><p id="chat-catalog-status" class="card-description" role="status"></p><div id="chat-capability-options"></div><p id="chat-capability-empty" class="empty-state" hidden>没有匹配的技能或工具。</p></section></div><div class="conversation-footer"><p id="chat-save-error" class="extension-error" role="alert" hidden></p><div id="chat-discard-prompt" class="notice" hidden><span>此会话有未保存的修改。</span><button class="button small" type="button" id="chat-keep-editing">继续编辑</button><button class="button small" type="button" id="chat-discard">放弃修改</button></div><div class="conversation-save-row"><span id="chat-save-state" class="subtle" role="status"></span><div class="button-row"><button class="button" type="button" data-close>取消</button><button class="button primary" type="submit">保存</button></div></div></div></form>`;
     modal(`会话设置 · ${nameOf(key)}`, body, {
       className: 'conversation-modal',
       beforeClose: () => {
@@ -173,7 +173,7 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
     advanced.id = 'chat-panel-advanced';
     advanced.setAttribute('role', 'tabpanel');
     advanced.setAttribute('aria-labelledby', 'chat-tab-advanced');
-    advanced.innerHTML = '<p class="modal-description">上下文阈值仅用于此聊天；助手任务限额不会改变 DSH 原生权限。</p>';
+    advanced.innerHTML = '';
     const advancedTab = document.createElement('button');
     advancedTab.type = 'button';
     advancedTab.id = 'chat-tab-advanced';
@@ -294,8 +294,8 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
       proactive.closest('.field').hidden = assistant;
       for (const field of form.querySelectorAll('[data-assistant-advanced]')) field.hidden = !assistant;
       proactive.parentElement.querySelector('small').textContent = assistant
-        ? '助手模式不会主动执行任务；主动聊天仅在聊天模式生效。'
-        : `总开关当前${w.proactive?.enabled ? '开启' : '关闭'}，还需符合回复设置中的时间与间隔。`;
+        ? '仅聊天模式可用。'
+        : `总开关当前${w.proactive?.enabled ? '开启' : '关闭'}。`;
       form.querySelector('#assistant-capability-profile').hidden = !assistant;
       const inherited = assistant && selected.mode === 'native';
       for (const input of form.querySelectorAll('[data-dsh-kind]')) input.disabled = session.saving || inherited;
@@ -304,8 +304,7 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
       form.querySelector('#chat-selected-only').parentElement.hidden = inherited;
       if (inherited) {
         form.querySelector('#chat-capability-empty').hidden = true;
-        form.querySelector('#chat-catalog-status').textContent =
-          '使用所选 DSH 预设当前可用的工具与技能，执行时仍检查原生权限。原先逐项勾选的列表已保留，切回逐项授权即可继续使用。';
+        form.querySelector('#chat-catalog-status').textContent = '已同步当前 DSH 预设的可用能力。';
       }
       const accessPanel = form.querySelector('#chat-assistant-access');
       accessPanel.hidden = !assistant;
@@ -314,19 +313,19 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
       if (adminSwitch) adminSwitch.disabled = true;
       const admins = w.assistant?.administrators ?? [];
       form.querySelector('#chat-admin-notice').textContent = admins.length
-        ? '当前账号已指定 ' + admins.length + ' 位管理员；群友聊天不受管理员名单限制，执行权限仅属于管理员。'
+        ? '已指定 ' + admins.length + ' 位管理员。'
         : key.includes(':group:')
-          ? '尚未指定管理员。群友仍可聊天，但无人可执行任务；请到助手设置添加管理员。'
-          : '尚未指定管理员，私聊助手暂不可用；请到助手设置添加管理员。';
+          ? '尚未指定管理员，暂无法执行群任务。'
+          : '尚未指定管理员，私聊助手暂不可用。';
       const changed = dirty();
       paintOnce(changed, assistant);
       button.disabled = sending || session.saving || session.refreshing || !changed;
-      button.textContent = session.saving ? '正在保存…' : '保存此会话';
+      button.textContent = session.saving ? '正在保存…' : '保存';
       form.querySelector('#chat-save-state').textContent = session.saving
-        ? '正在保存当前聊天'
+        ? '正在保存…'
         : changed
           ? '有未保存的修改'
-          : '此会话设置已保存';
+          : '已保存';
       form.querySelector('#chat-access-count').textContent = inherited
         ? 'DSH'
         : selected.skills.length + selected.tools.length;
@@ -357,12 +356,12 @@ export function createDshAccessUI({ api, modal, closeModal, escapeHtml: esc, ico
         )
         .join('');
       form.querySelector('#chat-catalog-status').textContent = !catalog
-        ? 'DSH 未连接，已有授权保留；暂时无法读取插件名称和新能力。'
+        ? 'DSH 未连接，暂无法读取新能力。'
         : catalog.apiVersion < 2
-          ? '工具清单已连接；重启 DSH 后可加载真实插件名称与来源分组。'
+          ? '重启 DSH 后可加载插件来源分组。'
           : catalog.metadataAvailable
-            ? '插件名称来自 DSH；按真实来源分组，勾选工具后还需保存。'
-            : '工具清单已连接；DSH 插件名称服务暂不可用，来源无法确认的工具会单独显示。';
+            ? ''
+            : '部分工具来源未确认，已单独列出。';
       form.querySelector('#chat-capability-options').innerHTML = renderCatalogOptions(
         catalog,
         selected,

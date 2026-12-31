@@ -22,12 +22,10 @@ export function initAppearance({ modal, closeModal, toast, escapeHtml, icon }) {
   function render() {
     modal(
       '外观与背景',
-      `<p class="modal-description">选择自己的图片作为应用背景。效果立即生效，重启后也会保留。</p>
-      <div class="appearance-preview${appearance.imageDataUrl ? ' has-image' : ''}" id="appearance-preview" role="img" aria-label="背景图片预览"><span>${icon('image')}<strong>默认背景</strong></span></div>
-      <div class="appearance-file"><span id="appearance-name">${escapeHtml(appearance.name || '还没有选择图片')}</span><div class="button-row"><button class="button primary" id="appearance-choose">${icon('image')}选择图片</button><button class="button" id="appearance-reset" ${appearance.imageDataUrl ? '' : 'disabled'}>恢复默认</button></div></div>
-      <div class="appearance-slider"><label for="appearance-strength">背景显示强度</label><output id="appearance-strength-value" for="appearance-strength">${appearance.strength}%</output><input id="appearance-strength" type="range" min="0" max="100" step="1" value="${appearance.strength}" ${appearance.imageDataUrl ? '' : 'disabled'} aria-describedby="appearance-help"></div>
-      <p class="subtle" id="appearance-help">强度越低，背景越淡。界面保留柔和遮罩，便于阅读。支持 PNG、JPG，最大 20 MB。</p>
-      <p class="appearance-note">图片仅保存在本机，不会发送给模型。</p><p id="appearance-error" class="inline-error" role="alert" hidden></p>
+      `<div class="appearance-preview${appearance.imageDataUrl ? ' has-image' : ''}" id="appearance-preview" role="img" aria-label="背景图片预览"><span>${icon('image')}<strong>默认背景</strong></span></div>
+      <div class="appearance-file"><span id="appearance-name">${escapeHtml(appearance.name || '未选择图片')}</span><div class="button-row"><button class="button primary" id="appearance-choose">${icon('image')}选择图片</button><button class="button" id="appearance-reset" ${appearance.imageDataUrl ? '' : 'disabled'}>恢复默认</button></div></div>
+      <div class="appearance-slider"><label for="appearance-strength">背景透明度</label><output id="appearance-strength-value" for="appearance-strength">${appearance.strength}%</output><input id="appearance-strength" type="range" min="0" max="100" step="1" value="${appearance.strength}" ${appearance.imageDataUrl ? '' : 'disabled'} aria-describedby="appearance-help"></div>
+      <p class="subtle" id="appearance-help">支持 PNG / JPG（最大 20 MB），仅保存在本机。</p><p id="appearance-error" class="inline-error" role="alert" hidden></p>
       <div class="modal-actions"><button class="button" id="appearance-done">完成</button></div>`,
     );
     const preview = document.getElementById('appearance-preview');

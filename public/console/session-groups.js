@@ -9,11 +9,10 @@ export function createSessionGroupUI({
   query = s => document.querySelector(s),
 }) {
   let data = { available: false, groups: [], assignments: {} },
-    sessions = [],
-    keys = [],
     selected = 'all';
-  const groupId = key =>
-    sessions.find(item => item.conversationKey === key)?.groupId ?? data.assignments?.[key] ?? null;
+  const sessions = new Map();
+  const counts = new Map();
+  const groupId = key => sessions.get(key)?.groupId ?? data.assignments?.[key] ?? null;
   const options = current =>
     data.groups
       .map(
@@ -23,8 +22,16 @@ export function createSessionGroupUI({
       .join('');
   function prepare(value, items, allowed) {
     data = value;
-    sessions = items;
-    keys = [...allowed];
+    sessions.clear();
+    for (const session of items) {
+      if (!sessions.has(session.conversationKey)) sessions.set(session.conversationKey, session);
+    }
+    counts.clear();
+    for (const key of allowed) {
+      const group = groupId(key) || 'unassigned';
+      counts.set(group, (counts.get(group) ?? 0) + 1);
+      counts.set('all', (counts.get('all') ?? 0) + 1);
+    }
     if (!['all', 'unassigned', ...data.groups.map(group => group.id)].includes(selected)) selected = 'all';
   }
   function visible(key) {
@@ -36,7 +43,7 @@ export function createSessionGroupUI({
       return `<section class="card session-groups"><h2>工作区分组</h2><p class="subtle">${esc(data.message ?? 'DSH 工作区服务暂不可用。请准备配置并从托盘完整退出、重开 DSH；原有会话仍可继续使用。')}</p></section>`;
     const active = data.groups.find(group => group.id === selected);
     const filters = [{ id: 'all', title: '全部会话' }, { id: 'unassigned', title: '未分组' }, ...data.groups];
-    return `<section class="card session-groups"><div class="card-header"><div><h2>工作区分组</h2><p class="card-description">与 DSH 工作区同步，每个聊天保留独立上下文。</p></div><button class="button primary" data-session-group-new>${icon('plus')}新建分组</button></div><nav class="session-group-filters" aria-label="按工作区筛选会话">${filters.map(group => `<button class="session-group-filter" data-session-group-filter="${esc(group.id)}" aria-pressed="${selected === group.id}">${esc(group.title)}<span>${keys.filter(key => group.id === 'all' || (group.id === 'unassigned' && !groupId(key)) || groupId(key) === group.id).length}</span></button>`).join('')}</nav>${active ? `<div class="session-group-location"><div><span class="subtle">工作区目录</span><p>${esc(active.path)}</p></div><div class="button-row"><button class="button" data-session-group-rename="${esc(active.id)}">重命名</button><button class="button danger" data-session-group-delete="${esc(active.id)}" ${active.sessionIds.length || keys.some(key => groupId(key) === active.id) ? 'disabled title="请先移走此工作区内的所有 DSH 会话"' : ''}>移除空分组</button></div></div>` : ''}</section>`;
+    return `<section class="card session-groups"><div class="card-header"><div><h2>工作区分组</h2></div><button class="button primary" data-session-group-new>${icon('plus')}新建分组</button></div><nav class="session-group-filters" aria-label="按工作区筛选会话">${filters.map(group => `<button class="session-group-filter" data-session-group-filter="${esc(group.id)}" aria-pressed="${selected === group.id}">${esc(group.title)}<span>${counts.get(group.id) ?? 0}</span></button>`).join('')}</nav>${active ? `<div class="session-group-location"><div><span class="subtle">工作区目录</span><p>${esc(active.path)}</p></div><div class="button-row"><button class="button" data-session-group-rename="${esc(active.id)}">重命名</button><button class="button danger" data-session-group-delete="${esc(active.id)}" ${active.sessionIds.length || counts.get(active.id) ? 'disabled title="请先移走此工作区内的所有 DSH 会话"' : ''}>移除空分组</button></div></div>` : ''}</section>`;
   }
   function control(key) {
     if (!data.available) return '';
@@ -83,7 +90,7 @@ export function createSessionGroupUI({
     const revision = data.revision;
     const element = form(
       '新建工作区分组',
-      `<p class="modal-description">为分组选择一个已有文件夹，分组会同步显示在 DSH。若目录已经是 DSH 工作区，将沿用原名称。</p><label class="field-label" for="session-group-title">分组名称</label><input id="session-group-title" required maxlength="60" placeholder="例如：日常聊天"><label class="field-label space-top" for="session-group-path">工作区目录</label><div class="session-group-path-picker"><input id="session-group-path" required placeholder="选择一个文件夹"><button class="button" type="button" id="session-group-browse">浏览…</button></div>`,
+      `<p class="modal-description">选择文件夹后将同步为 DSH 工作区。</p><label class="field-label" for="session-group-title">分组名称</label><input id="session-group-title" required maxlength="60" placeholder="例如：日常聊天"><label class="field-label space-top" for="session-group-path">工作区目录</label><div class="session-group-path-picker"><input id="session-group-path" required placeholder="选择一个文件夹"><button class="button" type="button" id="session-group-browse">浏览…</button></div>`,
       () =>
         api('/api/session-groups/create', {
           title: query('#session-group-title').value.trim(),
@@ -111,10 +118,10 @@ export function createSessionGroupUI({
       return create();
     }
     const current = groupId(key),
-      session = sessions.find(item => item.conversationKey === key);
+      session = sessions.get(key);
     form(
       '移动会话到工作区分组',
-      `<p class="modal-description">${esc(session?.title ?? key)}</p><label class="field-label" for="session-group-target">目标分组</label><select id="session-group-target" required>${options(current)}</select><div class="notice plain space-top">同目录整理沿用原会话。跨目录移动会在目标工作区建立继承完整历史的续接会话，原会话保留并归档。人格、技能与聊天范围保持现有设置。正在回复时请稍后重试。</div><label class="session-group-confirm"><input id="session-group-confirm" type="checkbox" required>我已了解跨目录移动时的历史保留方式</label>`,
+      `<p class="modal-description">${esc(session?.title ?? key)}</p><label class="field-label" for="session-group-target">目标分组</label><select id="session-group-target" required>${options(current)}</select><div class="notice plain space-top">跨目录移动会新建继承历史的续接会话并归档原会话。</div><label class="session-group-confirm"><input id="session-group-confirm" type="checkbox" required>确认移动</label>`,
       () =>
         api('/api/session-groups/move', {
           conversationKey: key,
@@ -138,7 +145,7 @@ export function createSessionGroupUI({
   function remove(id) {
     const revision = data.revision,
       group = data.groups.find(item => item.id === id);
-    if (!group || group.sessionIds.length || keys.some(key => groupId(key) === id)) return;
+    if (!group || group.sessionIds.length || counts.get(id)) return;
     form(
       '移除空分组',
       `<p class="modal-description">确认从 DSH 移除「${esc(group.title)}」的工作区登记？文件夹和历史文件会保留。</p>`,
@@ -148,7 +155,7 @@ export function createSessionGroupUI({
   function click(button) {
     if (button.dataset.sessionGroupFilter !== undefined) {
       selected = button.dataset.sessionGroupFilter;
-      renderPage();
+      renderPage({ reuseChats: true });
       return true;
     }
     if (button.hasAttribute('data-session-group-new')) {

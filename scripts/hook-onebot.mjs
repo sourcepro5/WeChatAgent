@@ -829,10 +829,103 @@ export class HookOneBot {
       if (!this.stopped) await sleep(1500);
     }
   }
+  async sendConsoleText({ wxid, text, deliveryId }) {
+    if (typeof wxid !== 'string' || !/^[a-zA-Z0-9_@.-]{1,128}$/.test(wxid)) fail('INVALID_TARGET');
+    if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text, 'utf8') > 8000) fail('INVALID_TEXT');
+    const cleanMsg = text.trim();
+    const key = `console:${wxid}`;
+    if (this.targetsSending.has(key) || this.targetsSending.size >= (this.hook.maxConcurrentSends ?? 4)) fail('SENDER_BUSY');
+    this.targetsSending.add(key);
+    try {
+      const identity = await this.checkNative();
+      if (wxid === this.ownWxid) fail('TARGET_SELF_UNSUPPORTED');
+      if (this.senderBackend === INPUT_BACKEND && this.status.paused) fail('INPUT_PAUSED');
+      const kind = wxid.includes('@chatroom') ? 'group' : 'private';
+      const operation = this.textDeliveries.key(kind, 'console-' + wxid, deliveryId ?? '', cleanMsg);
+      let attempt = this.textDeliveries.get(operation);
+      if (attempt && (attempt.account !== identity.account || attempt.wxid !== wxid)) fail('TEXT_DELIVERY_ACCOUNT_MISMATCH');
+      if (attempt?.state === 'confirmed' && (deliveryId || Date.now() - attempt.confirmedAt < 60000)) {
+        return { ...attempt.response, reused: true };
+      }
+      if (attempt?.state === 'confirmed') attempt = null;
+      if (!attempt) {
+        const currentRows = await this.messages(wxid).catch(() => []);
+        const baseline = currentRows.map(row => String(row.localId)).filter(id => /^\d+$/.test(id));
+        attempt = { version: 1, key: operation, deliveryId: deliveryId ?? '', account: identity.account, wxid, text: cleanMsg, baseline, startedAt: Date.now(), state: 'dispatching' };
+        this.textDeliveries.put(attempt);
+        let accepted;
+        try { accepted = await this.native('/SendTextMsg', { wxidorgid: wxid, msg: cleanMsg }, identity.account); }
+        catch (error) {
+          if (/^API_HTTP_(400|401|403|409|429)$/.test(error.message)) {
+            attempt.state = 'rejected'; attempt.rejection = { code: error.message, at: Date.now() }; this.textDeliveries.put(attempt);
+            throw new AdapterError(error.message === 'API_HTTP_429' ? 'SENDER_BUSY' : error.senderCode ?? error.message, { rejected: true, attempted: false });
+          }
+          attempt.state = 'unconfirmed'; this.textDeliveries.put(attempt);
+          throw new AdapterError('TEXT_DELIVERY_UNCONFIRMED', { attempted: true });
+        }
+        if (accepted?.ret !== 0) {
+          attempt.state = 'rejected'; attempt.rejection = { code: 'NATIVE_SEND_REJECTED', at: Date.now(), nativeRet: accepted?.ret }; this.textDeliveries.put(attempt);
+          throw new AdapterError('NATIVE_SEND_REJECTED', { rejected: true, attempted: false });
+        }
+        attempt.state = 'accepted'; this.textDeliveries.put(attempt);
+      }
+      const deadline = Date.now() + (this.receiptOverride ?? this.hook.receiptTimeoutMs ?? 18000);
+      do {
+        const rows = await this.messages(wxid).catch(() => []);
+        const candidates = rows.filter(row => row.isSend && (row.localType === 1 || row.localType === undefined) && Number.isSafeInteger(Number(row.localId)) && Number(row.localId) > 0 &&
+          !attempt.baseline.includes(String(row.localId)) && Number(row.createTime) >= Math.floor(attempt.startedAt / 1000) - 30 &&
+          String(row.fullText ?? row.content ?? row.parsedContent ?? '').trim() === cleanMsg)
+          .sort((a, b) => Number(a.createTime) - Number(b.createTime) || Number(a.localId) - Number(b.localId));
+        if (!attempt.candidateId && candidates.length) { attempt.candidateId = String(candidates[0].localId); this.textDeliveries.put(attempt); }
+        const row = candidates.find(item => String(item.localId) === attempt.candidateId);
+        if (row && /^\d{1,32}$/.test(String(row.serverId)) && BigInt(row.serverId) > 0n) {
+          attempt.state = 'confirmed'; attempt.confirmedAt = Date.now();
+          attempt.response = { message_id: Number(row.localId), receipt: 'wechat-server-id', delivered: 'database-confirmed' };
+          this.textDeliveries.put(attempt); this.status.confirmed_sends++; this.status.last_error = '';
+          return attempt.response;
+        }
+        await sleep(this.pollMs);
+      } while (Date.now() < deadline && !this.stopped);
+      attempt.state = 'unconfirmed'; this.textDeliveries.put(attempt);
+      throw new AdapterError('TEXT_DELIVERY_UNCONFIRMED', { attempted: true });
+    } finally {
+      this.targetsSending.delete(key);
+    }
+  }
+  handleConsoleSend(req, res) {
+    if (req.url !== '/api/console/send-text') return false;
+    const replyJson = (status, body) => {
+      if (res.destroyed) return;
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method !== 'POST') { replyJson(405, { error: 'METHOD_NOT_ALLOWED' }); return true; }
+    (async () => {
+      let expected;
+      try { expected = fs.readFileSync(this.voiceSend.tokenFile, 'utf8').trim(); } catch { return replyJson(401, { error: 'UNAUTHORIZED' }); }
+      const supplied = String(req.headers.authorization ?? '').replace(/^Bearer /i, '').trim();
+      if (!/^[a-f0-9]{64}$/.test(expected) || supplied.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))) {
+        return replyJson(401, { error: 'UNAUTHORIZED' });
+      }
+      const chunks = []; let size = 0;
+      for await (const chunk of req) { size += chunk.length; if (size > 24 * 1024) return replyJson(413, { error: 'PAYLOAD_TOO_LARGE' }); chunks.push(chunk); }
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return replyJson(400, { error: 'INVALID_JSON' }); }
+      const result = await this.sendConsoleText({ wxid: body?.wxid, text: body?.text, deliveryId: body?.deliveryId });
+      replyJson(200, { ok: true, ...result });
+    })().catch(error => {
+      const code = error instanceof AdapterError ? error.message : 'SEND_FAILED';
+      const status = ['INVALID_TARGET', 'INVALID_TEXT', 'TARGET_SELF_UNSUPPORTED'].includes(code) ? 400
+        : ['SENDER_BUSY', 'INPUT_PAUSED', 'TEXT_DELIVERY_ACCOUNT_MISMATCH'].includes(code) ? 409 : 503;
+      replyJson(status, { ok: false, error: code });
+    });
+    return true;
+  }
   async start() {
     await this.checkNative();
     this.server = http.createServer((req, res) => {
       if (this.voiceSend.handle(req, res)) return;
+      if (this.handleConsoleSend(req, res)) return;
       if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
       if (req.url === '/status') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(this.status));

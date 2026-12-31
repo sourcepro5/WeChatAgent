@@ -2,6 +2,7 @@ export function startUpdateUI({ api, toast }) {
   const button = document.querySelector('#check-updates'),
     banner = document.querySelector('#update-banner');
   if (!button || !banner) return;
+  const dot = button.querySelector('.update-dot');
   const show = result => {
     if (result.status !== 'available') return;
     document.querySelector('#update-message').textContent =
@@ -12,9 +13,14 @@ export function startUpdateUI({ api, toast }) {
     document.querySelector('#update-download').href = result.downloadUrl;
     document.querySelector('#update-notes').href = result.releaseUrl;
     banner.hidden = false;
+    button.classList.add('has-update');
+    button.title = `发现 ${result.latestVersion} 更新，点击重新检查`;
+    button.setAttribute('aria-label', `发现 ${result.latestVersion} 更新，点击检查更新`);
+    if (dot) dot.hidden = false;
   };
   const check = async manual => {
     button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
     try {
       const result = await api(manual ? '/api/updates/check' : '/api/updates', manual ? {} : undefined);
       show(result);
@@ -32,6 +38,7 @@ export function startUpdateUI({ api, toast }) {
       if (manual) toast('更新检查暂时不可用，请稍后再试。');
     } finally {
       button.disabled = false;
+      button.removeAttribute('aria-busy');
     }
   };
   button.addEventListener('click', () => check(true));

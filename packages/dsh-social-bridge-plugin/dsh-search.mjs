@@ -6,7 +6,7 @@ export function nativeSearchErrorCode(error){
   if(error?.code==='WEB_PROVIDER_CREDENTIAL_MISSING')return 'native_credentials_missing';
   if(/HTTP 401|account sign-in|sign in to DeepSeek again/i.test(error?.message??''))return 'native_signin_required';
   if(['WEB_PROVIDER_UNAVAILABLE','WEB_PROVIDER_CONFIGURED_UNAVAILABLE','WEB_PROVIDER_CONFIGURED_MISSING'].includes(error?.code))return 'native_unavailable';
-  if(error?.code==='WEB_PROVIDER_AMBIGUOUS')return 'native_config_error';
+  if(['WEB_PROVIDER_AMBIGUOUS','WEB_PROVIDER_MISCONFIGURED'].includes(error?.code))return 'native_config_error';
   return 'native_failed';
 }
 function abortable(operation,signal){
@@ -31,7 +31,7 @@ export function createDshSearch({nativeSearch}={}){
         const items=[],seen=new Set();
         for(const source of result.sources.slice(0,30)){
           if(typeof source?.url!=='string'||!/^https?:\/\//i.test(source.url))continue;
-          const url=searchSourceUrl(source?.url),title=clean(source?.title,100),snippet=clean(source?.snippet,500);
+          const url=searchSourceUrl(source?.url),title=clean(source?.title,100),snippet=clean(source?.summary||source?.snippet,500);
           if(!url||seen.has(url)||!title&&!snippet)continue;
           seen.add(url);items.push({url,title:title||'搜索来源',snippet,...(source?.publishedAt?{publishedAt:clean(source.publishedAt,80)}:{})});
           if(items.length>=maxResults)break;

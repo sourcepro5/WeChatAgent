@@ -78,7 +78,7 @@ export function createPersonaCategoryUI({
   function manage() {
     modal(
       '管理人格分类',
-      `<p class="modal-description">删除分类后，其中的人格会移入“未分类”，卡片内容和聊天绑定均保留。</p><div class="persona-category-manager">${data.categories.map(group => `<div class="persona-category-row"><strong>${esc(group.title)}</strong><div class="button-row"><button class="button small" data-persona-category-rename="${group.id}">重命名</button><button class="button small danger" data-persona-category-delete="${group.id}">删除分类</button></div></div>`).join('')}</div>`,
+      `<p class="modal-description">删除分类后，其中的人格将归入“未分类”。</p><div class="persona-category-manager">${data.categories.map(group => `<div class="persona-category-row"><strong>${esc(group.title)}</strong><div class="button-row"><button class="button small" data-persona-category-rename="${group.id}">重命名</button><button class="button small danger" data-persona-category-delete="${group.id}">删除分类</button></div></div>`).join('')}</div>`,
     );
   }
   function rename(id) {
@@ -95,7 +95,7 @@ export function createPersonaCategoryUI({
     if (!group) return;
     form(
       '删除人格分类',
-      `<p class="modal-description">确认删除“${esc(group.title)}”？其中的 ${state.roles.filter(role => category(role.name) === id).length} 个人格将移入“未分类”。人格内容、默认人格和聊天绑定会保留。</p>`,
+      `<p class="modal-description">确认删除“${esc(group.title)}”？其中的 ${state.roles.filter(role => category(role.name) === id).length} 个人格将归入“未分类”。</p>`,
       () => ({ action: 'delete', categoryId: id, confirmed: true }),
       { label: '删除分类', success: '分类已删除，人格已保留。' },
     );
@@ -109,7 +109,7 @@ export function createPersonaCategoryUI({
     const current = category(name);
     form(
       '移动人格分类',
-      `<p class="modal-description">${esc(name)}</p><label class="field-label" for="persona-category-target">目标分类</label><select id="persona-category-target"><option value="">未分类</option>${data.categories.map(group => `<option value="${group.id}" ${group.id === current ? 'selected' : ''}>${esc(group.title)}</option>`).join('')}</select><p class="subtle space-top">分类立即保存，编辑中的人格内容和其他草稿会保留。</p>`,
+      `<p class="modal-description">${esc(name)}</p><label class="field-label" for="persona-category-target">目标分类</label><select id="persona-category-target"><option value="">未分类</option>${data.categories.map(group => `<option value="${group.id}" ${group.id === current ? 'selected' : ''}>${esc(group.title)}</option>`).join('')}</select>`,
       () => ({ action: 'assign', name, categoryId: query('#persona-category-target').value }),
     );
   }

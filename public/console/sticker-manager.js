@@ -33,10 +33,12 @@ async function fileBase64(file) {
   return btoa(text);
 }
 export function createStickerManagerUI({ api, modal, closeModal, escapeHtml: esc, icon, state, renderPage, toast }) {
-  let pool,
+  let pool, observer,
     query = '',
-    generation = 0;
+    generation = 0,
+    loading = 0;
   const thumbnails = new Map();
+  const queued = new Set();
   const size = bytes =>
     bytes < 1024 * 1024 ? Math.ceil(bytes / 1024) + ' KB' : (bytes / 1024 / 1024).toFixed(1) + ' MB';
   const itemById = id => pool?.items.find(item => item.id === id);
@@ -55,43 +57,74 @@ export function createStickerManagerUI({ api, modal, closeModal, escapeHtml: esc
       : `<div class="sticker-empty">${icon('image')}<strong>${query ? '没有匹配的表情包' : '表情池还是空的'}</strong><p>${query ? '换个名称或标签试试。' : '从本地添加图片，或在允许的聊天中收集表情。'}</p>${query ? '' : '<button class="button primary" data-sticker-import>添加表情包</button>'}</div>`;
   }
   async function page() {
+    const request = ++generation;
     const loaded = await api('/api/sticker-manager');
+    if (request !== generation) return '';
     if (pool?.scope !== loaded.scope) thumbnails.clear();
     pool = loaded;
-    return `<section class="card sticker-library"><div class="sticker-toolbar"><div><h2>账号共享表情池 <span class="status-tag">${pool.count} / ${pool.limit}</span></h2><p class="card-description">管理当前微信账号的表情，供已允许的好友与群聊选用。</p></div><button class="button primary" data-sticker-import>${icon('plus')}添加表情包</button></div><div class="sticker-help"><p>支持 GIF、PNG、JPG、WebP，每张最多 8 MB。动图保留动画；图片会转换为微信发送所需的 GIF。</p><p>手动添加的表情对所有已允许聊天可用；聊天收集的表情沿用共享开关。满 50 张需先删除；后续自动收集的满池评选仍由 DS 选择保留。${pool.waiting ? ' 当前另有 ' + pool.waiting + ' 张等待评选。' : ''}</p></div><div class="field sticker-search"><label for="sticker-search">查找表情</label><input id="sticker-search" type="search" placeholder="搜索名称、描述或标签" value="${esc(query)}"></div><p id="sticker-feedback" class="card-description" role="status"></p><div class="sticker-grid" id="sticker-grid">${cards()}</div></section>`;
+    return `<section class="card sticker-library"><div class="sticker-toolbar"><div><h2>账号表情池 <span class="status-tag">${pool.count} / ${pool.limit}</span></h2>${pool.waiting ? `<p class="card-description">另有 ${pool.waiting} 张待评选</p>` : ''}</div><button class="button primary" data-sticker-import>${icon('plus')}添加表情包</button></div><div class="field sticker-search"><label for="sticker-search">查找表情</label><input id="sticker-search" type="search" placeholder="名称、描述或标签" value="${esc(query)}"></div><p id="sticker-feedback" class="card-description" role="status"></p><div class="sticker-grid" id="sticker-grid">${cards()}</div></section>`;
+  }
+  function dispose() {
+    generation++;
+    observer?.disconnect();
+    observer = undefined;
+    queued.clear();
+  }
+  async function loadThumbnail(image, scope, request) {
+    const id = image.dataset.stickerImage;
+    const key = scope + ':' + id;
+    let pending = thumbnails.get(key);
+    try {
+      if (!pending) {
+        pending = api('/api/sticker-manager/image?id=' + id + '&scope=' + scope);
+        thumbnails.set(key, pending);
+        if (thumbnails.size > 64) thumbnails.delete(thumbnails.keys().next().value);
+      }
+      const value = await pending;
+      if (request !== generation || !image.isConnected) return;
+      image.decoding = 'async';
+      image.src = 'data:' + value.mime + ';base64,' + value.base64;
+    } catch {
+      if (thumbnails.get(key) === pending) thumbnails.delete(key);
+      if (request !== generation || !image.isConnected) return;
+      image.alt = '预览暂不可用，点击重试';
+      const feedback = document.querySelector('#sticker-feedback');
+      if (feedback) feedback.textContent = '部分预览暂不可用，可点击图片重试或刷新列表。';
+    }
+  }
+  function drainQueue() {
+    while (loading < 3 && queued.size && state.page === 'stickers') {
+      const image = queued.values().next().value;
+      queued.delete(image);
+      observer?.unobserve(image);
+      if (!image.isConnected) continue;
+      loading++;
+      void loadThumbnail(image, pool.scope, generation).finally(() => {
+        loading--;
+        drainQueue();
+      });
+    }
   }
   function mount() {
-    const thisGeneration = ++generation;
-    let next = 0;
-    const images = [...document.querySelectorAll('[data-sticker-image]')];
-    const scope = pool?.scope;
-    async function run() {
-      while (next < images.length && thisGeneration === generation && state.page === 'stickers') {
-        const image = images[next++];
-        try {
-          const id = image.dataset.stickerImage,
-            key = scope + ':' + id;
-          if (!thumbnails.has(key)) {
-            const pending = api('/api/sticker-manager/image?id=' + id + '&scope=' + scope).catch(error => {
-              thumbnails.delete(key);
-              throw error;
-            });
-            thumbnails.set(key, pending);
-            while (thumbnails.size > 64) thumbnails.delete(thumbnails.keys().next().value);
-          }
-          const value = await thumbnails.get(key);
-          if (thisGeneration === generation && image.isConnected)
-            image.src = 'data:' + value.mime + ';base64,' + value.base64;
-        } catch {
-          if (image.isConnected) {
-            image.alt = '预览暂不可用，点击重试';
-            const feedback = document.querySelector('#sticker-feedback');
-            if (feedback) feedback.textContent = '部分预览暂不可用，可点击图片重试或刷新列表。';
-          }
+    dispose();
+    const images = document.querySelectorAll('[data-sticker-image]');
+    // Fetch the next row just before it scrolls into view. An img loading
+    // hint alone cannot defer the API requests that produce the data URLs.
+    if (images.length && typeof IntersectionObserver === 'function') {
+      const request = generation;
+      observer = new IntersectionObserver(entries => {
+        if (request !== generation) return;
+        for (const { target, isIntersecting } of entries) {
+          if (isIntersecting) queued.add(target);
+          else queued.delete(target);
         }
-      }
+        drainQueue();
+      }, { rootMargin: '360px 0px' });
+      for (const image of images) observer.observe(image);
+    } else {
+      for (const image of images) queued.add(image);
+      drainQueue();
     }
-    for (let index = 0; index < 3; index++) void run();
     document.querySelector('#sticker-search')?.addEventListener(
       'input',
       event => {
@@ -109,7 +142,7 @@ export function createStickerManagerUI({ api, modal, closeModal, escapeHtml: esc
       busy = false;
     modal(
       '添加表情包',
-      `<form id="sticker-import-form"><p class="modal-description">添加到当前账号的共享池。当前 ${pool.count}/${pool.limit} 张，手动添加不调用模型。</p><div class="field"><label for="sticker-files">选择本地图片（一次最多 20 张）</label><input id="sticker-files" type="file" accept=".gif,.png,.jpg,.jpeg,.webp" multiple required><small>单张最多 8 MB、最多 64 帧、边长不超过 4096 像素。文件名作为默认描述，添加后可以编辑。</small></div><ul id="sticker-import-results" class="sticker-import-results" aria-live="polite"></ul><p id="sticker-form-error" class="extension-error" role="alert" hidden></p><div class="modal-actions"><button type="button" class="button" data-close>关闭</button><button class="button primary" type="submit">开始添加</button></div></form>`,
+      `<form id="sticker-import-form"><p class="modal-description">当前 ${pool.count}/${pool.limit} 张，支持 GIF / PNG / JPG / WebP。</p><div class="field"><label for="sticker-files">选择图片（最多 20 张）</label><input id="sticker-files" type="file" accept=".gif,.png,.jpg,.jpeg,.webp" multiple required><small>单张不超过 8 MB。</small></div><ul id="sticker-import-results" class="sticker-import-results" aria-live="polite"></ul><p id="sticker-form-error" class="extension-error" role="alert" hidden></p><div class="modal-actions"><button type="button" class="button" data-close>关闭</button><button class="button primary" type="submit">开始添加</button></div></form>`,
       {
         beforeClose: () => {
           if (busy) {
@@ -232,7 +265,7 @@ export function createStickerManagerUI({ api, modal, closeModal, escapeHtml: esc
     let busy = false;
     modal(
       '删除这张表情？',
-      `<p class="modal-description">将从当前账号的共享池移除“${esc(item.name)}”，其他会话也将无法从池中选用。原始图片和微信聊天记录保留；已经开始发送的消息可能继续完成。</p><p class="card-description">删除后不会因同一图片的自动收集立即回到池子。需要时可手动重新导入。</p><p id="sticker-form-error" class="extension-error" role="alert" hidden></p><div class="modal-actions"><button class="button" data-close>取消</button><button class="button danger" id="sticker-confirm-delete">确认删除</button></div>`,
+      `<p class="modal-description">将从表情池移除“${esc(item.name)}”，原聊天记录不受影响。</p><p id="sticker-form-error" class="extension-error" role="alert" hidden></p><div class="modal-actions"><button class="button" data-close>取消</button><button class="button danger" id="sticker-confirm-delete">确认删除</button></div>`,
       { beforeClose: () => !busy },
     );
     document.querySelector('#sticker-confirm-delete').addEventListener('click', async event => {
@@ -288,5 +321,5 @@ export function createStickerManagerUI({ api, modal, closeModal, escapeHtml: esc
     if (button.dataset.stickerDelete) deleteDialog(button.dataset.stickerDelete);
     if (button.dataset.stickerPreview) void preview(button.dataset.stickerPreview);
   });
-  return { page, mount };
+  return { page, mount, dispose };
 }

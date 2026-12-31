@@ -33,7 +33,8 @@ export function createExtensionUI({
     onSave: onDshSave,
   });
   let catalog,
-    opening = false;
+    opening = false,
+    catalogRequest = 0;
   const market = createExtensionMarket({ api, modal, toast, escapeHtml: esc, icon });
   const plugins = createPluginUI({
     api,
@@ -54,8 +55,15 @@ export function createExtensionUI({
   const status = item =>
     `<span class="status-tag ${esc(item.statusTone ?? '')}" data-extension-status>${esc(item.statusLabel ?? (item.enabled ? '已开启' : '已关闭'))}</span>`;
   async function page() {
-    catalog = await api('/api/extensions');
-    const extensionsMarkup = await market.page(catalog, await dshUI.page());
+    const request = ++catalogRequest;
+    const [nextCatalog, overview, memeStatus] = await Promise.all([
+      api('/api/extensions'),
+      dshUI.page(),
+      api('/api/meme-library-status').catch(() => ({ available: false, reason: 'DSH_PLUGIN_UNAVAILABLE' })),
+    ]);
+    if (request !== catalogRequest) return null;
+    catalog = nextCatalog;
+    const extensionsMarkup = market.page(catalog, overview, memeStatus);
     const tabs =
       '<nav class="workspace-tabs" aria-label="能力分类">' +
       Object.entries(CAPABILITY_SECTIONS)
@@ -123,7 +131,7 @@ export function createExtensionUI({
         .join('');
       modal(
         item.name,
-        `<form id="extension-form"><p class="extension-summary">已保存：${esc(summary(item))}</p><p class="card-description">${esc(item.reason ?? '')}</p><label class="extension-option"><input type="checkbox" id="extension-enabled" aria-label="允许此扩展运行" ${item.enabled ? 'checked' : ''}>允许此扩展运行 <strong id="extension-toggle-state">${item.enabled ? '已开启' : '已关闭'}</strong></label>${item.builtin ? '<p class="modal-description">功能开关仍沿用回复设置。允许扩展运行后，还需开启对应功能并选择聊天。</p><a class="text-link" href="#extensions/network" data-extension-config>前往回复设置</a>' : item.format === 'code' ? '<p class="modal-description">代码扩展会执行本地 JavaScript，请只启用你信任的扩展。</p>' : ''}<fieldset class="extension-fieldset"><legend>允许的能力</legend>${item.requestedPermissions.length ? item.requestedPermissions.map(permission => `<label class="extension-option"><input type="checkbox" name="extension-permission" value="${permission}" ${item.permissions.includes(permission) ? 'checked' : ''}>${permissionLabels[permission]}</label>`).join('') : '<p class="card-description">未申请额外权限。</p>'}</fieldset><fieldset class="extension-fieldset"><legend>聊天范围</legend><label class="extension-option"><input type="checkbox" id="extension-all-chats" ${item.chats === null ? 'checked' : ''}>所有已允许的聊天</label>${allowed.map(key => `<label class="extension-option"><input type="checkbox" name="extension-chat" value="${esc(key)}" ${item.chats === null || item.chats?.includes(key) ? 'checked' : ''}>${esc(names(key))}</label>`).join('')}${allowed.length ? '' : '<p class="card-description">先在聊天范围中添加好友或群聊。</p>'}</fieldset><div class="form-grid">${fields}</div>${footer()}</form>`,
+        `<form id="extension-form"><p class="extension-summary">已保存：${esc(summary(item))}</p><p class="card-description">${esc(item.reason ?? '')}</p><label class="extension-option"><input type="checkbox" id="extension-enabled" aria-label="允许此扩展运行" ${item.enabled ? 'checked' : ''}>允许此扩展运行 <strong id="extension-toggle-state">${item.enabled ? '已开启' : '已关闭'}</strong></label>${item.builtin ? '<a class="text-link" href="#extensions/network" data-extension-config>前往回复设置</a>' : item.format === 'code' ? '<p class="modal-description">仅启用信任的代码扩展。</p>' : ''}<fieldset class="extension-fieldset"><legend>允许的能力</legend>${item.requestedPermissions.length ? item.requestedPermissions.map(permission => `<label class="extension-option"><input type="checkbox" name="extension-permission" value="${permission}" ${item.permissions.includes(permission) ? 'checked' : ''}>${permissionLabels[permission]}</label>`).join('') : '<p class="card-description">无额外权限。</p>'}</fieldset><fieldset class="extension-fieldset"><legend>聊天范围</legend><label class="extension-option"><input type="checkbox" id="extension-all-chats" ${item.chats === null ? 'checked' : ''}>所有已允许的聊天</label>${allowed.map(key => `<label class="extension-option"><input type="checkbox" name="extension-chat" value="${esc(key)}" ${item.chats === null || item.chats?.includes(key) ? 'checked' : ''}>${esc(names(key))}</label>`).join('')}${allowed.length ? '' : '<p class="card-description">尚未添加聊天。</p>'}</fieldset><div class="form-grid">${fields}</div>${footer()}</form>`,
       );
       const form = document.querySelector('#extension-form'),
         all = form.querySelector('#extension-all-chats');
@@ -206,7 +214,7 @@ export function createExtensionUI({
       .join('');
     modal(
       item.name,
-      `<form id="extension-form"><p class="extension-summary" id="extension-effective-summary"></p><label class="extension-option"><input type="checkbox" id="extension-enabled" aria-label="${item.chatMode === 'override' ? '全局默认开启' : '启用此功能'}" ${enabled ? 'checked' : ''}>${item.chatMode === 'override' ? '全局默认开启' : '启用此功能'} <strong id="extension-toggle-state">${enabled ? '已开启' : '已关闭'}</strong></label><p class="modal-description">${item.chatMode === 'override' ? '单个聊天可覆盖全局默认值，实际开启范围见下方。' : item.chatMode === 'selected' ? '总开关开启后，只向下方勾选的聊天主动发送。' : item.chatMode === 'context' ? '总开关开启后，向勾选的聊天应用现有压缩阈值。' : '对所有已允许的聊天生效。'}保存后生效。</p>${item.id === 'dsh-meme' ? `<div class="meme-import-option"><label class="extension-option"><input id="meme-allow-import" type="checkbox" ${settings.allowImport ? 'checked' : ''}>允许联网补图入库</label><small>还需为相应聊天开启联网搜索；已有图库检索不需要联网。新图会提交给当前 DSH 模型核验并产生模型消耗。本次发送无需等待收藏；长期收藏仍限 50 张，满池由 DS 筛选。</small><a class="text-link" href="https://github.com/yyh-001/dsh-meme#安装" target="_blank" rel="noopener noreferrer">查看官方安装说明</a></div>` : ''}<fieldset class="extension-fieldset"><legend>聊天范围</legend>${rows || '<p class="card-description">尚未选择聊天，请先到聊天范围添加。</p>'}</fieldset><a class="text-link" href="${item.id === 'dsh-meme' ? '#stickers/sources' : '#chats'}" data-extension-config>${item.id === 'dsh-meme' ? '返回表情来源设置' : '在聊天中查看设置'}</a>${footer()}</form>`,
+      `<form id="extension-form"><p class="extension-summary" id="extension-effective-summary"></p><label class="extension-option"><input type="checkbox" id="extension-enabled" aria-label="${item.chatMode === 'override' ? '全局默认开启' : '启用此功能'}" ${enabled ? 'checked' : ''}>${item.chatMode === 'override' ? '全局默认开启' : '启用此功能'} <strong id="extension-toggle-state">${enabled ? '已开启' : '已关闭'}</strong></label>${item.id === 'dsh-meme' ? `<div class="meme-import-option"><label class="extension-option"><input id="meme-allow-import" type="checkbox" ${settings.allowImport ? 'checked' : ''}>允许联网补图入库</label><small>需对应聊天开启联网搜索。</small><a class="text-link" href="https://github.com/yyh-001/dsh-meme#安装" target="_blank" rel="noopener noreferrer">安装说明</a></div>` : ''}<fieldset class="extension-fieldset"><legend>聊天范围</legend>${rows || '<p class="card-description">尚未添加聊天。</p>'}</fieldset><a class="text-link" href="${item.id === 'dsh-meme' ? '#stickers/sources' : '#chats'}" data-extension-config>${item.id === 'dsh-meme' ? '返回表情来源' : '在聊天中查看'}</a>${footer()}</form>`,
     );
     const form = document.querySelector('#extension-form');
     watchToggle(form);

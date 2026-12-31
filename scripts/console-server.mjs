@@ -3,6 +3,7 @@ import {createPluginUiHost,pluginUiHeaders} from './plugin-ui.mjs';
 import {inspectWeChatClient} from './wechat-client-selection.mjs';
 import {feedbackSnapshot,saveFeedback} from '../packages/dsh-social-bridge-plugin/assistant-feedback.mjs';
 import {createMemoryConsole} from './memory-console.mjs';
+import {buildAnnualReport,readQuoteContext,readAnnualStickerImage,buildNarrativePrompt,parseNarrativeResponse,saveAnnualNarrative,formatAnnualReportMessage} from './annual-report.mjs';
 import {createSettingsActionRunner,settingsActionBytes} from './plugin-settings-actions.mjs';
 import {createVoiceHostStatus} from './voice-host-status.mjs';
 import fs from 'node:fs';
@@ -250,16 +251,32 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
     }
     return data;
   }
-  async function plugin(route,body) {
+  // Concurrent read-only panels can share the same in-flight identity check.
+  // A completed check is never reused by a subsequent request or a write.
+  let pendingHealth;
+  async function pluginConnection({ share = true } = {}) {
     const { config } = snapshot();
     const tokenFile = path.join(root, 'state', 'social-dsh-token.txt');
     if (!fs.existsSync(tokenFile)) throw fault('模型连接尚未准备，请先打开 DSH 并启用本项目插件。', 503);
     const token = fs.readFileSync(tokenFile, 'utf8').trim();
-    const health = await remote(`http://127.0.0.1:${config.ports.dshPlugin}/health`, token);
-    if (health.project !== 'WeChatAgent' || !sameProjectPath(health.projectRoot,root)) throw fault('DSH 插件连接到其他项目，请启用当前项目插件。', 503);
+    const origin = `http://127.0.0.1:${config.ports.dshPlugin}`;
+    if (share && pendingHealth?.origin === origin && pendingHealth.token === token) return pendingHealth.request;
+    const request = remote(origin + '/health', token).then(health => {
+      if (health.project !== 'WeChatAgent' || !sameProjectPath(health.projectRoot, root))
+        throw fault('DSH 插件连接到其他项目，请启用当前项目插件。', 503);
+      return { origin, token, health };
+    });
+    if (!share) return request;
+    pendingHealth = { origin, token, request };
+    try { return await request; }
+    finally { if (pendingHealth?.request === request) pendingHealth = undefined; }
+  }
+  async function plugin(route, body, connection) {
+    const { origin, token, health } = connection ?? await pluginConnection({ share: body === undefined });
+    if (route === '/health' && body === undefined) return health;
     if(route==='/extensions'&&health.ok===false)throw fault('DSH 插件账号未就绪，请重开 DSH。',409);
-    if(body===undefined)return remote(`http://127.0.0.1:${config.ports.dshPlugin}${route}`, token, 5000);
-    const response=await fetchImpl(`http://127.0.0.1:${config.ports.dshPlugin}${route}`,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+    if(body===undefined)return remote(origin + route, token, 5000);
+    const response=await fetchImpl(origin + route,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
     const result=await response.json();
     if(!response.ok){const messages={ACCOUNT_SWITCH_REQUIRES_DSH_RESTART:'微信账号已切换，请重开 DSH 后重试。',session_busy:'此聊天正在回复，请等待完成后再修复。',HISTORY_REPAIR_SESSION_CHANGED:'当前会话已变化，请刷新后重试。',HISTORY_REPAIR_CHAT_NOT_ALLOWED:'聊天范围已变化，请刷新后重试。',HISTORY_REPAIR_CONFIRM_REQUIRED:'请先确认修复这个聊天的上下文。',HISTORY_REPAIR_UNAVAILABLE:'此会话不使用原生人格前缀，无需执行此项修复。',HISTORY_ACCOUNT_CHANGED:'微信账号已切换，请重开 DSH 后重试。',HISTORY_NATIVE_PREFIX_UNAVAILABLE:'DSH 提示词服务尚未就绪，请完整退出并重新打开 DSH。',SESSION_GROUP_SERVICE_UNAVAILABLE:'DSH 工作区服务尚未就绪，请从托盘完整退出并重开 DSH。',SESSION_GROUP_INVALID_NAME:'分组名称需要 1–60 个字符。',SESSION_GROUP_INVALID_PATH:'请选择一个已存在、可访问的完整目录。',SESSION_GROUP_CHANGED:'工作区列表已变化，请刷新会话页面后重试。',SESSION_GROUP_NOT_FOUND:'工作区已被移除，请刷新后重新选择。',SESSION_GROUP_DUPLICATE_NAME:'DSH 中已有同名工作区，请换一个名称。',SESSION_GROUP_NOT_EMPTY:'此工作区仍有未归档的 DSH 会话，请先移走它们。',SESSION_GROUP_SESSION_BUSY:'此聊天正在回复或维护，请稍后再移动。',SESSION_GROUP_SESSION_CHANGED:'当前会话已变化，请刷新后重新移动。',SESSION_GROUP_ACCOUNT_CHANGED:'微信账号已切换，请重开 DSH 后重试。',SESSION_GROUP_CHAT_NOT_ALLOWED:'请选择聊天范围中已保存的聊天。',SESSION_GROUP_CONFIRM_REQUIRED:'请确认跨目录移动时保留历史的方式。',SESSION_GROUP_SOURCE_UNAVAILABLE:'原会话的工作目录无法访问，请恢复该目录后再移动。'};throw fault(messages[result.error]??(route==='/repair-context'?(messages[result.detail]??'上下文修复未完成，原会话已保留。请检查 DSH 运行日志。'):route.startsWith('/plugin-actions/')?'插件操作暂未完成，请检查插件授权并确认 DSH 已加载新版宿主。':'工作区操作未完成，原会话仍保留。请检查 DSH 运行日志后重试。'),[400,404,409].includes(response.status)?response.status:503);}
     return result;
@@ -300,12 +317,47 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
       hosts,message:pending.length?'插件设置已保存。'+pending.map(host=>host.host+'：'+host.reason).join(' '):'',
     };
   }
-  function buffered() {
-    const buffer = optionalJson(path.join(root, 'state', 'social-messages.json'), { chats: {} });
-    let member={chats:{}};
-    try{const account=activeReaderAccount(root);member=optionalJson(path.join(root,'state/accounts',account.id||account.legacyId||'legacy','assistant-group-chat.json'),member);}catch{}
-    const rows = [buffer,member].flatMap(item=>Object.entries(item.chats??{}).flatMap(([key,messages])=>messages.map(m=>({...m,key}))));
-    return { buffer, rows,chatCount:new Set([...Object.keys(buffer.chats??{}),...Object.keys(member.chats??{})]).size };
+  const messageFile = path.join(root, 'state', 'social-messages.json');
+  const readMessages = () => optionalJson(messageFile, { chats: {} });
+  let lastSummary;
+  function messageSummary() {
+    const files = [messageFile];
+    try {
+      const account = activeReaderAccount(root);
+      files.push(path.join(root, 'state', 'accounts', account.id || account.legacyId || 'legacy', 'assistant-group-chat.json'));
+    } catch {}
+    // The bridge atomically replaces these files. Cache only the small dashboard
+    // summary and recheck both the account path and file identities on every poll.
+    const version = files.map(file => {
+      const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+      return stat ? [file, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('|') : file;
+    }).join('\n');
+    if (lastSummary?.version === version) return lastSummary.value;
+    const keys = new Set(), recent = [];
+    let received = 0, sent = 0, pending = 0;
+    for (const file of files) {
+      for (const [key, messages] of Object.entries(optionalJson(file).chats ?? {})) {
+        keys.add(key);
+        for (const row of messages) {
+          if (row.outgoing) sent++;
+          else {
+            received++;
+            if (!row.processed) pending++;
+          }
+          if (recent.length === 6 && row.timestamp <= recent[5].row.timestamp) continue;
+          let index = recent.length;
+          while (index > 0 && recent[index - 1].row.timestamp < row.timestamp) index--;
+          recent.splice(index, 0, { key, row });
+          if (recent.length > 6) recent.pop();
+        }
+      }
+    }
+    const value = {
+      stats: { received, sent, pending, chats: keys.size },
+      recent: recent.map(({key, row}) => ({ key, name: row.conversation_name, text: row.text?.slice(0, 100), outgoing: row.outgoing, timestamp: row.timestamp })),
+    };
+    lastSummary = { version, value };
+    return value;
   }
   async function getStatus() {
     if (statusPromise && Date.now() - statusTime < 3000) return statusPromise;
@@ -334,7 +386,7 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
         ? adapter?.backend === config.runtime.sender && adapter?.sender_connected === true && adapter?.sender_account_verified === true
         : adapter?.hook_connected === true && adapter?.hook_account_verified === true && adapter?.version === config.hook.expectedVersion;
       const ready = readerReady && bridgeReady && hookReady && dshReady && adapter?.reader_connected === true;
-      const { rows } = buffered();
+      const summary = messageSummary();
       const services = [
         { id: 'reader', label: '微信读取', ready: readerReady, detail: readerReady ? '数据库可读，消息同步正常' : readerState?.lastError ? '读取异常，请重新连接并验证' : readerFailureDetail(), port: config.ports.weflow },
         { id: 'bridge', label: '消息桥接', ready: bridgeReady && hookReady && adapter?.reader_connected === true, detail: bridgeReady && hookReady && adapter?.reader_connected ? (inputSender ? (adapter.paused ? '前台模拟输入已暂停，读取连接正常' : '前台模拟输入就绪，账号已核验') : '收发连接正常，账号已核验') : !hookReady ? (inputSender ? '等待干净微信登录并保持主窗口打开' : '等待匹配微信登录与发送连接') : '等待消息桥接连接', port: config.ports.adapter },
@@ -342,8 +394,7 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
       ];
       const running = !!readerState || !!adapter || !!value(4);
       return { ready, running, services, lastError: safeText(adapter?.last_error ?? ''),
-        stats: { received: rows.filter(m => !m.outgoing).length, sent: rows.filter(m => m.outgoing).length, pending: rows.filter(m => !m.outgoing && !m.processed).length, chats: buffered().chatCount },
-        recent: rows.sort((a, b) => b.timestamp - a.timestamp).slice(0, 6).map(m => ({ key: m.key, name: m.conversation_name, text: m.text?.slice(0, 100), outgoing: m.outgoing, timestamp: m.timestamp })),
+        ...summary,
         ...optionalJson(preferenceFile), activeJob: activeJob ? jobs.get(activeJob) : null, latestJob: latestJob ? jobs.get(latestJob) : null, updatedAt: Date.now() };
     })();
     return statusPromise;
@@ -518,6 +569,7 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
         assets['/workspace-layout.css']=['workspace-layout.css','text/css; charset=utf-8'];
         assets['/assistant-feedback.js']=['assistant-feedback.js','text/javascript; charset=utf-8'];
         assets['/memory-view.js']=['memory-view.js','text/javascript; charset=utf-8'];assets['/memory-view.css']=['memory-view.css','text/css; charset=utf-8'];
+        assets['/annual-report-view.js']=['annual-report-view.js','text/javascript; charset=utf-8'];assets['/annual-report.css']=['annual-report.css','text/css; charset=utf-8'];
         assets['/conversation-settings.mjs']=['conversation-settings.mjs','text/javascript; charset=utf-8'];
         assets['/input-voice.mjs']=['input-voice.mjs','text/javascript; charset=utf-8'];
         assets['/dsh-catalog.mjs']=['dsh-catalog.mjs','text/javascript; charset=utf-8'];
@@ -545,6 +597,66 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
       if(req.method==='GET'&&route==='/api/memory')return reply(200,memoryView.overview());
       if(req.method==='GET'&&route==='/api/memory/members')return reply(200,memoryView.members(url.searchParams));
       if(req.method==='GET'&&route==='/api/memory/summaries')return reply(200,await memoryView.summaries(url.searchParams));
+      if(req.method==='GET'&&route==='/api/annual-report'){
+        const account=activeReaderAccount(root),scope=account.id||account.legacyId;
+        if(!scope||!/^[a-f0-9]{64}$/.test(scope))return reply(200,{available:false,message:'请先连接并验证微信账号，再查看年度报告。'});
+        const expected=url.searchParams.get('scope');
+        if(expected&&expected!==scope)throw fault('微信账号已切换，请刷新页面。',409);
+        const {config}=snapshot(),buffer=readMessages(),names=new Map();
+        for(const [k,list] of Object.entries(buffer.chats??{})){const lastName=list.at(-1)?.conversation_name;if(lastName)names.set(k,lastName);}
+        const yearParam=url.searchParams.get('year');
+        const scopeChat=url.searchParams.get('chat')||'all';
+        const includeAssistant=url.searchParams.get('includeAssistant')==='1';
+        const report=buildAnnualReport({root,accountScope:scope,year:yearParam?Number(yearParam):undefined,scopeChat,includeAssistant,config,names});
+        return reply(200,{available:true,report});
+      }
+      if(req.method==='GET'&&route==='/api/annual-report/context'){
+        const account=activeReaderAccount(root),scope=account.id||account.legacyId;
+        if(!scope||!/^[a-f0-9]{64}$/.test(scope))throw fault('请先连接并验证微信账号。',409);
+        const expected=url.searchParams.get('scope');
+        if(expected&&expected!==scope)throw fault('微信账号已切换，请刷新页面。',409);
+        return reply(200,readQuoteContext({root,accountScope:scope,chat:url.searchParams.get('chat'),seq:url.searchParams.get('seq')}));
+      }
+      if(req.method==='GET'&&route==='/api/annual-report/sticker'){
+        const account=activeReaderAccount(root),scope=account.id||account.legacyId;
+        if(!scope||!/^[a-f0-9]{64}$/.test(scope))throw fault('请先连接并验证微信账号。',409);
+        const expected=url.searchParams.get('scope'),id=url.searchParams.get('id');
+        if(expected&&expected!==scope)throw fault('微信账号已切换，请刷新页面。',409);
+        if(!/^[a-f0-9]{64}$/.test(id??''))throw fault('表情编号无效。');
+        return reply(200,readAnnualStickerImage({root,id}));
+      }
+      if(req.method==='GET'&&route==='/api/annual-report/targets'){
+        const account=activeReaderAccount(root),scope=account.id||account.legacyId;
+        if(!scope||!/^[a-f0-9]{64}$/.test(scope))throw fault('请先连接并验证微信账号，再选择发送对象。',409);
+        const keyword=(url.searchParams.get('keyword')??'').slice(0,80).trim().toLocaleLowerCase();
+        const io=optionalJson(path.join(root,'state','wechat-io-config.json'));
+        const [sessionData,contactData]=await Promise.all([
+          reader('/api/v1/sessions?limit=300').catch(()=>({sessions:[]})),
+          reader('/api/v1/contacts?kind=private&keyword='+encodeURIComponent(keyword)+'&limit=100&refresh=0').catch(()=>({contacts:[]})),
+        ]);
+        const byWxid=new Map();
+        const pushTarget=(wxid,name,kind,extra={})=>{
+          if(!wxid||wxid===io.self_wxid||!/^[a-zA-Z0-9_@.-]{1,128}$/.test(wxid))return;
+          const existing=byWxid.get(wxid);
+          if(existing){if(!existing.name&&name)existing.name=name;Object.assign(existing,extra);return;}
+          byWxid.set(wxid,{wxid,name:name||wxid,kind,pinned:wxid==='filehelper',...extra});
+        };
+        for(const s of sessionData.sessions??[]){
+          if(!s?.username)continue;
+          const kind=s.username.includes('@chatroom')?'group':'private';
+          pushTarget(s.username,s.username==='filehelper'?'文件传输助手':(s.displayName||s.remark||s.nickname||s.username),kind,{recent:true});
+        }
+        for(const c of contactData.contacts??[]){
+          if(!c?.username||c.username.includes('@chatroom'))continue;
+          pushTarget(c.username,c.username==='filehelper'?'文件传输助手':(c.remark||c.displayName||c.nickname||c.username),'private');
+        }
+        if(!byWxid.has('filehelper'))pushTarget('filehelper','文件传输助手','private',{recent:false,hint:'发给自己（如发送失败请先在微信中打开一次文件传输助手）'});
+        const targets=[...byWxid.values()]
+          .filter(t=>!keyword||t.name.toLocaleLowerCase().includes(keyword)||t.wxid.toLocaleLowerCase().includes(keyword))
+          .sort((a,b)=>(b.pinned?1:0)-(a.pinned?1:0)||(a.kind===b.kind?0:a.kind==='private'?-1:1)||(b.recent?1:0)-(a.recent?1:0)||a.name.localeCompare(b.name,'zh-CN'))
+          .slice(0,80);
+        return reply(200,{accountScope:scope,targets});
+      }
       if (req.method === 'GET' && route === '/api/config') return reply(200, { ...snapshot(), ...optionalJson(preferenceFile) });
       if(req.method==='GET'&&route==='/api/sticker-pool')return reply(200,await reader('/api/v1/stickers/pool-status'));
       if(req.method==='GET'&&route==='/api/sticker-manager')return reply(200,await stickerManager(''));
@@ -559,7 +671,13 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
       if(hostStatus){const item=scanPlugins(root).find(item=>item.id===hostStatus[1]&&!item.invalid);if(!item)throw fault('插件已卸载或清单无效。',404);return reply(200,item.permissions.includes('audio_read')?{voice:await voiceStatus.status(item.id)}:{});}
       if(req.method==='GET'&&(route==='/api/extensions'||route==='/api/plugins')){
         const saved=snapshot();let connected=false,runtime=[],pluginApiReady=false,live=null;
-        try{live=await plugin('/health');connected=!!live.ok;pluginApiReady=live.pluginRuntime===HOST_RUNTIME;if(pluginApiReady)runtime=(await plugin('/extensions')).extensions??[];}catch{}
+        try {
+          const connection = await pluginConnection();
+          live = connection.health;
+          connected = !!live.ok;
+          pluginApiReady = live.pluginRuntime === HOST_RUNTIME;
+          if (pluginApiReady) runtime = (await plugin('/extensions', undefined, connection)).extensions ?? [];
+        } catch {}
         let catalog=pluginCatalog(root,runtime);
         if(catalog.plugins.some(item=>item.enabled&&pluginMatchesRuntime(item,VOICE_ADAPTER_CAPABILITIES))){
           const voice=await voiceRuntime('GET').catch(()=>null);
@@ -614,7 +732,7 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
         return reply(200, { contacts: contacts.map(c => ({ ...c, ambiguous: c.ambiguous || counts.get(c.id) > 1 })) });
       }
       if (req.method === 'GET' && route === '/api/chats') {
-        const { buffer } = buffered();
+        const buffer = readMessages();
         return reply(200, { chats: Object.entries(buffer.chats ?? {}).map(([key, rows]) => ({ key, name: rows.at(-1)?.conversation_name ?? key, lastAt: rows.at(-1)?.timestamp ?? 0 })) });
       }
       if (req.method === 'GET' && route === '/api/sessions') return reply(200, await plugin('/sessions'));
@@ -649,6 +767,62 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
       const bodyLimit=settingsAction?settingsActionBytes(settingsAction[1],settingsAction[2])
         :['/api/sticker-manager/import','/api/plugins/inspect'].includes(route)?11300000:128*1024;
       const body = await readBody(req,bodyLimit);
+      if(route==='/api/annual-report/narrative'){
+        const account=activeReaderAccount(root),scope=account.id||account.legacyId;
+        if(!scope||!/^[a-f0-9]{64}$/.test(scope))throw fault('请先连接并验证微信账号。',409);
+        if(body.scope&&body.scope!==scope)throw fault('微信账号已切换，请刷新页面。',409);
+        const {config}=snapshot(),buffer=readMessages(),names=new Map();
+        for(const [k,list] of Object.entries(buffer.chats??{})){const lastName=list.at(-1)?.conversation_name;if(lastName)names.set(k,lastName);}
+        const year=body.year!==undefined?Number(body.year):undefined;
+        const scopeChat=typeof body.chat==='string'&&body.chat?body.chat:'all';
+        const includeAssistant=body.includeAssistant===true;
+        const report=buildAnnualReport({root,accountScope:scope,year,scopeChat,includeAssistant,config,names});
+        if(report.summary.aiMessages===0)throw fault('这一年暂无 AI 回复记录，无法生成 AI 点评。',400);
+        let personaText='';
+        try{const roleFile=path.join(root,'roles',`${report.summary.personaName}.md`);if(fs.existsSync(roleFile))personaText=fs.readFileSync(roleFile,'utf8');}catch{}
+        const prompt=buildNarrativePrompt({report,personaText});
+        const generated=await plugin('/annual-report/narrative',{prompt});
+        const narrative=parseNarrativeResponse(generated.text,report);
+        if(generated.model)narrative.model=generated.model;
+        saveAnnualNarrative({root,accountScope:scope,year:report.year,scopeChat,includeAssistant,narrative});
+        return reply(200,{ok:true,narrative});
+      }
+      if(route==='/api/annual-report/send'){
+        if(body.confirmed!==true)throw fault('请先确认接收账号和内容后再发送。',400);
+        const account=activeReaderAccount(root),scope=account.id||account.legacyId;
+        if(!scope||!/^[a-f0-9]{64}$/.test(scope))throw fault('请先登录并验证微信账号，再发送年度报告。',409);
+        if(body.scope&&body.scope!==scope)throw fault('当前登录的微信账号已切换，请刷新页面后重试。',409);
+        const wxid=typeof body.wxid==='string'?body.wxid.trim():'';
+        if(!wxid||!/^[a-zA-Z0-9_@.-]{1,128}$/.test(wxid))throw fault('请选择有效的接收账号。',400);
+        const {config}=snapshot();
+        let messageText=typeof body.text==='string'?body.text.trim():'';
+        if(!messageText){
+          const buffer=readMessages(),names=new Map();
+          for(const [k,list] of Object.entries(buffer.chats??{})){const lastName=list.at(-1)?.conversation_name;if(lastName)names.set(k,lastName);}
+          const report=buildAnnualReport({root,accountScope:scope,year:body.year?Number(body.year):undefined,scopeChat:body.chat||'all',includeAssistant:body.includeAssistant===true,config,names});
+          messageText=formatAnnualReportMessage(report,{masked:body.masked===true,wildestSeq:Number.isSafeInteger(body.wildestSeq)?body.wildestSeq:null});
+        }
+        if(!messageText||Buffer.byteLength(messageText,'utf8')>7500)throw fault('报告文本为空或超出单条消息上限（7500 字节）。',400);
+        const deliveryId='annual-'+crypto.randomBytes(12).toString('hex');
+        const response=await fetchImpl(`http://127.0.0.1:${config.ports.adapter}/api/console/send-text`,{
+          method:'POST',signal:AbortSignal.timeout(30000),
+          headers:{Authorization:'Bearer '+voiceSendToken(),'Content-Type':'application/json'},
+          body:JSON.stringify({wxid,text:messageText,deliveryId}),
+        }).catch(()=>{throw fault('消息桥接服务未启动或无响应，请先登录微信并启动服务后再发送。',503);});
+        const result=await response.json().catch(()=>({}));
+        if(!response.ok||result.ok!==true){
+          const errorMap={
+            HOOK_LOGIN_REQUIRED:'请先登录微信客户端再发送。',
+            TARGET_SELF_UNSUPPORTED:'微信不支持直接给当前微信号本身发消息，请选择「文件传输助手」或你的另一个微信号。',
+            SENDER_BUSY:'当前正在发送其他消息，请稍候几秒再试。',
+            INPUT_PAUSED:'前台模拟输入已暂停，请先恢复后再发送。',
+            TEXT_DELIVERY_UNCONFIRMED:'消息已提交，但暂未收到微信数据库回执，请在微信中确认是否到达。',
+            NATIVE_SEND_REJECTED:'微信发送被拒绝，请确认已打开目标会话或文件传输助手。',
+          };
+          throw fault(errorMap[result.error]??`发送失败（${result.error||'ADAPTER_ERROR'}），请确认微信已登录且服务已启动。`,[400,409].includes(response.status)?response.status:503);
+        }
+        return reply(200,{ok:true,wxid,targetName:typeof body.targetName==='string'?body.targetName.slice(0,80):wxid,messageId:result.message_id??null,receipt:result.receipt??'confirmed'});
+      }
       if(route==='/api/updates/check')return reply(200,await updates.check({force:true}));
       if (route === '/api/jobs') return reply(202, startJob(body));
       assertIdle();
@@ -753,7 +927,7 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
         validateConsoleConfig(config, root);
         const workModeChanged=conversationWorkMode(previous.config.wechat,body.key)!==conversationWorkMode(config.wechat,body.key);
         if(workModeChanged){
-          const local=buffered().buffer;
+          const local=readMessages();
           if(local.pendingReplies?.[body.key]||local.pendingRequests?.[body.key])throw fault('此会话还有待处理的回复，请完成当前任务后再切换模式。',409);
           // Offline configuration remains possible; a connected busy session must finish first.
           try{const sessions=await plugin('/sessions'),session=sessions.sessions.find(item=>item.conversationKey===body.key);if(session?.running)throw fault('此会话正在执行，请等待完成或取消任务后再切换模式。',409);}catch(error){if(error.status===409)throw error;}

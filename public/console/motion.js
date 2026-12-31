@@ -1,5 +1,5 @@
 // WeChatAgent · Motion layer
-// 纯展示增强：页面切换级联、导航滑块、按钮涟漪、数字滚动、卡片光斑、主题圆形扩散等。
+// 纯展示增强：页面切换级联、导航滑块、按钮涟漪、数字滚动、主题圆形扩散等。
 // 不调用任何接口、不修改业务状态；系统开启"减少动态效果"时自动降级。
 // CSP 兼容：仅通过 CSSOM（element.style.setProperty）写样式，无内联 style 属性。
 
@@ -7,18 +7,22 @@ const reduceQuery = matchMedia('(prefers-reduced-motion: reduce)');
 const reduced = () => reduceQuery.matches;
 const $ = selector => document.querySelector(selector);
 const restartClass = (el, name) => {
-  el.classList.remove(name);
-  void el.offsetWidth;
+  // A newly rendered card has no animation to reset. Only reflow on a replay.
+  if (el.classList.contains(name)) {
+    el.classList.remove(name);
+    void el.offsetWidth;
+  }
   el.classList.add(name);
 };
-const clearOnEnd = (el, ...names) =>
-  el.addEventListener(
-    'animationend',
-    event => {
-      if (event.target === el) el.classList.remove(...names);
-    },
-    { once: true },
-  );
+function clearOnEnd(el, name) {
+  // Descendant animations often end first. They must not consume the parent's listener.
+  const remove = event => {
+    if (event.target !== el || event.pseudoElement) return;
+    el.removeEventListener('animationend', remove);
+    el.classList.remove(name);
+  };
+  el.addEventListener('animationend', remove);
+}
 
 // ---------- 动态背景 ----------
 function installAmbient() {
@@ -44,17 +48,17 @@ function boot() {
 function jelly(pill, from, to) {
   const distance = to.y - from.y;
   const stretch = Math.min(0.42, 0.1 + Math.abs(distance) / 480);
-  pill.animate(
+  return pill.animate(
     [
-      { transform: `translateY(${from.y}px)`, height: from.h + 'px' },
+      { transform: `translateY(${from.y + (from.h - to.h) / 2}px) scaleY(${from.h / to.h})` },
       {
         transform: `translateY(${from.y + distance * 0.58}px) scale(${1 - stretch * 0.18},${1 + stretch})`,
         offset: 0.4,
       },
       { transform: `translateY(${to.y}px) scale(${1 + stretch * 0.08},${1 - stretch * 0.22})`, offset: 0.72 },
-      { transform: `translateY(${to.y}px)`, height: to.h + 'px' },
+      { transform: `translateY(${to.y}px)` },
     ],
-    { duration: 640, easing: 'cubic-bezier(.3,.8,.25,1)' },
+    { duration: 390, easing: 'cubic-bezier(.3,.8,.25,1)' },
   );
 }
 function installNavIndicator() {
@@ -65,20 +69,24 @@ function installNavIndicator() {
   pill.setAttribute('aria-hidden', 'true');
   nav.prepend(pill);
   let placed = null; // 上一次的位置 { link, y, h }；null 表示滑块当前未显示
+  let animation;
   // animate=false 用于尺寸变化后的重新对齐：只更新位置，不播放流动动画
   const place = ({ animate = true } = {}) => {
     const link = nav.querySelector('a[aria-current=page]');
     if (!link?.offsetHeight) {
+      animation?.cancel();
       nav.classList.remove('has-indicator');
       placed = null;
       return;
     }
     const to = { link, y: link.offsetTop, h: link.offsetHeight };
+    if (placed?.link === link && placed.y === to.y && placed.h === to.h) return;
+    animation?.cancel();
     pill.style.setProperty('--y', to.y + 'px');
     pill.style.height = to.h + 'px';
     if (animate && placed && placed.link !== link && !reduced()) {
       restartClass(pill, 'is-moving');
-      jelly(pill, placed, to);
+      animation = jelly(pill, placed, to);
     }
     placed = to;
     nav.classList.add('has-indicator');
@@ -121,29 +129,6 @@ function installRipple() {
   );
 }
 
-// ---------- 卡片光斑跟随 ----------
-function installSpotlight() {
-  let frame = 0,
-    last = null;
-  document.addEventListener(
-    'pointermove',
-    event => {
-      if (event.pointerType !== 'mouse') return;
-      last = event;
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        const card = last.target.closest?.('.card');
-        if (!card) return;
-        const rect = card.getBoundingClientRect();
-        card.style.setProperty('--mx', last.clientX - rect.left + 'px');
-        card.style.setProperty('--my', last.clientY - rect.top + 'px');
-      });
-    },
-    { passive: true },
-  );
-}
-
 // ---------- 数字滚动 ----------
 const counting = new WeakMap();
 function countTo(el, from, to, duration = 900) {
@@ -157,7 +142,8 @@ function countTo(el, from, to, duration = 900) {
     if (counting.get(el) !== token || !node.isConnected) return;
     const p = Math.min(1, (now - start) / duration);
     const eased = 1 - Math.pow(1 - p, 4);
-    node.data = String(Math.round(from + (to - from) * eased));
+    const label = String(Math.round(from + (to - from) * eased));
+    if (node.data !== label) node.data = label;
     if (p < 1) requestAnimationFrame(step);
     else token.active = false;
   };
@@ -173,15 +159,19 @@ const readNumber = el => {
 
 // ---------- 无限动画相位锁定（轮询重绘时不跳帧） ----------
 const LOOPS = new Set(['motion-ping', 'motion-flow', 'motion-blink', 'motion-shimmer', 'motion-loading-bar']);
+let loopFrame = 0;
 function syncLoops() {
-  if (reduced() || !document.getAnimations) return;
-  for (const animation of document.getAnimations()) {
-    if (animation.animationName && LOOPS.has(animation.animationName) && animation.startTime !== 0) {
-      try {
-        animation.startTime = 0;
-      } catch {}
+  if (loopFrame || reduced() || !document.getAnimations) return;
+  loopFrame = requestAnimationFrame(() => {
+    loopFrame = 0;
+    for (const animation of document.getAnimations()) {
+      if (animation.animationName && LOOPS.has(animation.animationName) && animation.startTime !== 0) {
+        try {
+          animation.startTime = 0;
+        } catch {}
+      }
     }
-  }
+  });
 }
 
 // ---------- 页面切换：内容级联 ----------
@@ -216,7 +206,7 @@ function animateEnter(full) {
     clearOnEnd(heading, cls);
   }
   blocks.forEach((el, i) => {
-    el.style.setProperty('--motion-i', String(Math.min(i + 1, 12)));
+    el.style.setProperty('--motion-i', String(Math.min(i + 1, 4)));
     restartClass(el, cls);
     clearOnEnd(el, cls);
   });
@@ -263,7 +253,7 @@ function installLiveDetails() {
     for (const record of records) {
       const el = record.target;
       if (!(el instanceof Element)) continue;
-      touched = true;
+      if (el.id === 'power-tag' || el.id === 'service-track') touched = true;
       if (el.id === 'metric-messages') {
         const value = readNumber(el);
         if (value !== null && messages !== null && value !== messages) countTo(el, messages, value, 700);
@@ -385,7 +375,6 @@ function init() {
   boot();
   installNavIndicator();
   installRipple();
-  installSpotlight();
   installLiveDetails();
   installPageTransitions();
   installOverlays();

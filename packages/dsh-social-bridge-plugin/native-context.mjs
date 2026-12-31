@@ -458,7 +458,8 @@ export function apply(ctx, config={}) {
     if(!modelSearchBindings.has(sid))modelSearchBindings.set(sid,bindModelSearch(agent.ctx,root,key,()=>pending.get(sid)?.modelSearchTurn,{log:line=>log.info(line),isAllowed:accountReady,nativeSearch:(request,signal)=>{
       const web=ctx.get?.('web');
       if(typeof web?.search!=='function')throw Object.assign(Error('Native search unavailable'),{code:'WEB_PROVIDER_UNAVAILABLE'});
-      return ctx.agents.withInitiator(agent,()=>web.search(request,signal));
+      const llmProvider=agent.session?.requestContext?.()?.provider??agent.model?.current?.()?.provider??provider;
+      return ctx.agents.withInitiator(agent,()=>web.search({...request,...(typeof llmProvider==='string'&&llmProvider?{llmProvider}:{})},signal));
     }}));
     Object.defineProperty(agent.ctx,ASSISTANT_ACCESS,{configurable:true,value:()=>!internalGroupChat&&(readWorkMode(root,key)!=='assistant'||assistantSenderAllowed(JSON.parse(fs.readFileSync(path.join(root,'config/wechatagent.json'),'utf8')).wechat,key,pending.get(sid)?.assistantSender))});
     if(!fileBindings.has(sid))fileBindings.set(sid,bindFileTools(agent.ctx,root,key,agent,()=>pending.get(sid)?.fileTurn,{isAllowed:()=>accountReady()&&agent.ctx[ASSISTANT_ACCESS]?.()!==false}));
@@ -991,6 +992,20 @@ export function apply(ctx, config={}) {
         }
         return reply(200,{accountScope:loadedAccount.id||loadedAccount.legacyId,summaries:summaries.sort((a,b)=>b.at-a.at||b.id.localeCompare(a.id)).slice(0,50)});
       }catch{return reply(503,{error:'memory_unavailable'});}
+    }
+    if(req.method==='POST'&&req.url==='/annual-report/narrative'){
+      const controller=new AbortController(),closed=()=>{if(!res.writableEnded)controller.abort();};res.once('close',closed);
+      try{
+        const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>65536)throw Error('ANNUAL_REPORT_REQUEST_TOO_LARGE');chunks.push(chunk);}
+        const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const prompt=typeof body?.prompt==='string'?body.prompt.trim():'';
+        if(!prompt||prompt.length>24000)return reply(400,{error:'invalid_prompt'});
+        const {createPluginModelUtility}=await import('../plugin-api/model-utility.mjs');
+        const generate=createPluginModelUtility({ctx,provider,model,createUserMessage,BlockAssembler,recordUsage:row=>history.putUsage(row)});
+        const text=await generate({pluginId:'annual-report',key:'annual-report',prompt,maxTokens:900,maxChars:2400,timeoutMs:25000,signal:controller.signal,allowed:accountReady});
+        return reply(200,{ok:true,text,model,provider});
+      }catch(error){return reply(503,{error:'annual_report_narrative_unavailable',detail:String(error?.message??error).slice(0,160)});}
+      finally{res.removeListener('close',closed);}
     }
     if(req.method==='GET'&&req.url==='/session-groups'){
       try{return reply(200,{...sessionGroups.snapshot(),assignments:Object.fromEntries(Object.entries(profiles).filter(([,profile])=>profile.workspaceId).map(([key,profile])=>[key,profile.workspaceId]))});}catch(error){return reply(error.status??503,{error:error.code??'SESSION_GROUP_UNAVAILABLE'});}

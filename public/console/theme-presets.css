@@ -126,8 +126,11 @@ html[data-ark][data-theme] .motion-nav-indicator{border-radius:0;background:var(
 html[data-ark][data-theme] .motion-nav-indicator::before{left:0;top:0;width:4px;height:100%;margin-top:0;border-radius:0;background:var(--ark-accent);box-shadow:none}
 html[data-ark][data-theme] .motion-nav-indicator::after{content:'';position:absolute;right:8px;top:50%;width:0;height:0;margin-top:-4px;border-left:6px solid var(--ark-black);border-top:4px solid transparent;border-bottom:4px solid transparent}
 html[data-ark][data-theme] .nav-count{border-radius:0;font-family:var(--ark-tech);background:transparent;box-shadow:inset 0 0 0 1px var(--ark-line-strong)}
-html[data-ark][data-theme] .sidebar-bottom{border-top:1px solid var(--ark-line);margin:0 6px;padding:14px 6px 0}
+html[data-ark][data-theme] .sidebar-bottom{border-top:1px solid var(--ark-line);margin:0 4px;padding:12px 2px 0}
 html[data-ark][data-theme] .sidebar-bottom .version,html[data-ark][data-theme] .local-label{font-family:var(--ark-tech);letter-spacing:.06em}
+html[data-ark][data-theme] .sidebar-bottom :is(.version-check,.settings-trigger,.quit-trigger){border-radius:0}
+html[data-ark][data-theme] .sidebar-bottom :is(.settings-trigger,.quit-trigger){border-color:var(--ark-line-strong);background:transparent}
+html[data-ark][data-theme] .sidebar-bottom .update-dot{border-radius:0;background:var(--ark-accent)}
 
 /* ---------- 顶栏：HUD 浮窗 ---------- */
 html[data-ark][data-theme] .topbar{-webkit-backdrop-filter:blur(var(--lg-blur)) saturate(var(--lg-sat));backdrop-filter:blur(var(--lg-blur)) saturate(var(--lg-sat));border-radius:0;border-color:var(--ark-line)}
@@ -273,11 +276,17 @@ html[data-ark][data-theme] .notice.plain{background-color:rgb(255 255 255/.04);c
 html[data-ark][data-theme] .notice.plain::before{background:repeating-linear-gradient(-45deg,#5a5c61 0 7px,var(--ark-black) 7px 14px)}
 
 /* ---------- 弹窗：叠在模糊页面上的浮窗 ---------- */
-html[data-ark][data-theme] dialog{border-radius:0;border-color:var(--ark-line-strong);background-color:var(--lg-tint-strong);background-image:var(--ark-halftone);-webkit-backdrop-filter:blur(22px) saturate(110%);backdrop-filter:blur(22px) saturate(110%);box-shadow:0 0 0 1px #000,0 40px 90px -30px #000}
+html[data-ark][data-theme] dialog{border-radius:0;border-color:var(--ark-line-strong);background-color:var(--lg-solid);background-image:var(--ark-halftone);box-shadow:0 0 0 1px #000,0 40px 90px -30px #000}
 html[data-ark][data-theme] dialog::before{content:'';position:sticky;display:block;top:-24px;margin:-24px -24px 18px;height:4px;background:linear-gradient(90deg,var(--ark-accent) 0 120px,var(--ark-line) 120px)}
+html[data-ark][data-theme] .settings-dialog::before{top:0;margin:0;flex-shrink:0}
+html[data-ark][data-theme] .settings-dialog-header{border-bottom-color:var(--ark-line)}
+html[data-ark][data-theme] .settings-dialog-heading h1{font:700 18px var(--ark-serif);letter-spacing:.06em;color:#fff}
+html[data-ark][data-theme] .settings-dialog-footer{background:var(--ark-panel-solid);border-top:2px solid var(--ark-accent)}
+html[data-ark][data-theme] .settings-trigger{border-radius:0;background:rgb(255 255 255/.04);border-color:var(--ark-line-strong);box-shadow:none;color:#ededed}
+html[data-ark][data-theme] .settings-trigger:hover,html[data-ark][data-theme] .settings-trigger[aria-expanded=true]{background:var(--ark-white);border-color:var(--ark-white);color:#111}
 html[data-ark][data-theme] .modal-header h2{font:700 18px var(--ark-serif);letter-spacing:.06em}
 html[data-ark][data-theme] .modal-header h2::after{content:'PRTS // TERMINAL NOTICE';display:block;margin-top:4px;font:600 9px var(--ark-tech);letter-spacing:.22em;color:var(--muted)}
-html[data-ark][data-theme] dialog[open]::backdrop{background-color:rgb(6 6 8/.62);-webkit-backdrop-filter:blur(8px) grayscale(.5);backdrop-filter:blur(8px) grayscale(.5)}
+html[data-ark][data-theme] dialog[open]::backdrop{background-color:rgb(6 6 8/.62)}
 
 /* ---------- 菜单、提示、保存栏、进度面板 ---------- */
 html[data-ark][data-theme] .action-menu>div{border-radius:0;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
@@ -455,7 +464,7 @@ html[data-ark][data-theme] .extension-tile{border-top:3px solid var(--ark-line-s
 html[data-ark][data-theme] .extension-tile:hover{border-top-color:var(--ark-accent)}
 
 /* 入场：卡片像被"发"到桌面上——从左下带一点纵深旋转落下，厚度随之升起 */
-html[data-ark][data-theme] .card.motion-enter{animation:ark-deal .7s var(--ark-snap) both;animation-delay:calc(var(--motion-i,0) * 60ms + 120ms)}
+html[data-ark][data-theme] .card.motion-enter{animation:ark-deal .29s var(--ark-snap) both;animation-delay:calc(var(--motion-i,0) * 20ms)}
 @keyframes ark-deal{
   from{opacity:0;--ark-d:0px;transform:perspective(800px) rotateX(18deg) rotateY(-12deg) translate(-24px,26px) rotate(-1.5deg)}
   55%{opacity:1}
@@ -463,18 +472,18 @@ html[data-ark][data-theme] .card.motion-enter{animation:ark-deal .7s var(--ark-s
 
 /* ---------- 页面切换：深色淡出淡入（独立系统之间） ---------- */
 html[data-ark][data-theme] .ark-transit{display:flex;position:fixed;inset:0;z-index:70;pointer-events:none;align-items:center;justify-content:center;flex-direction:column;gap:12px;background:var(--ark-ink);opacity:0;visibility:hidden}
-html[data-ark][data-theme] .ark-transit.is-playing{visibility:visible;animation:ark-transit .62s var(--ark-ease) both}
+html[data-ark][data-theme] .ark-transit.is-playing{visibility:visible;animation:ark-transit .22s var(--ark-ease) both}
 .ark-transit strong{font:700 40px/1 var(--ark-tech);font-stretch:condensed;letter-spacing:.2em;color:#fff}
 .ark-transit span{font:600 10px var(--ark-tech);letter-spacing:.3em;color:var(--muted)}
 .ark-transit i{display:block;width:220px;height:2px;background:linear-gradient(var(--ark-accent),var(--ark-accent)) 0 0/0 100% no-repeat,var(--ark-line)}
-.ark-transit.is-playing i{animation:ark-load .5s var(--ark-ease) both}
+.ark-transit.is-playing i{animation:ark-load .18s var(--ark-ease) both}
 @keyframes ark-transit{0%{opacity:0}22%,58%{opacity:1}100%{opacity:0;visibility:hidden}}
 @keyframes ark-load{from{background-size:0 100%,auto}to{background-size:100% 100%,auto}}
 
 /* ---------- 入场：横移淡入（替换 motion.css 的纵向浮起） ---------- */
-html[data-ark][data-theme] .motion-enter{animation:ark-enter .6s var(--ark-snap) both;animation-delay:calc(var(--motion-i,0) * 55ms + 120ms)}
-html[data-ark][data-theme] .motion-soft{animation:ark-enter-soft .35s var(--ark-snap) both}
-html[data-ark][data-theme] .page-heading.motion-enter h1,html[data-ark][data-theme] .page-heading.motion-enter p{animation:ark-enter .6s var(--ark-snap) both}
+html[data-ark][data-theme] .motion-enter{animation:ark-enter .24s var(--ark-snap) both;animation-delay:calc(var(--motion-i,0) * 18ms)}
+html[data-ark][data-theme] .motion-soft{animation:ark-enter-soft .16s var(--ark-snap) both}
+html[data-ark][data-theme] .page-heading.motion-enter h1,html[data-ark][data-theme] .page-heading.motion-enter p{animation:ark-enter .24s var(--ark-snap) both}
 html[data-ark][data-theme] :is(.ark-deck,.ark-home):not([hidden]) .ark-tile{animation:ark-unfold .55s var(--ark-snap) backwards;animation-delay:calc(var(--i,0) * 60ms + 180ms)}
 @keyframes ark-enter{from{opacity:0;transform:translateX(-20px)}to{opacity:1;transform:none}}
 @keyframes ark-enter-soft{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:none}}
@@ -499,7 +508,7 @@ html[data-preset=embers][data-theme] .brand span::after{content:'FROZEN SOIL & E
 html[data-preset=embers][data-theme] .nav-caption::before{color:var(--ark-accent)}
 html[data-preset=embers][data-theme] .card::before{background:linear-gradient(var(--ark-gold),var(--ark-gold)) 4px 0/1px 9px no-repeat,linear-gradient(var(--ark-gold),var(--ark-gold)) 0 4px/9px 1px no-repeat}
 html[data-preset=embers][data-theme] .page-heading::before{text-shadow:0 2px 18px rgb(0 0 0/.6),0 0 30px rgb(232 86 42/.25)}
-html[data-preset=embers][data-theme] .page-heading.motion-enter h1,html[data-preset=embers][data-theme] #page-title{animation:ark-enter .6s var(--ark-snap) both,ak-glitch 7.6s ease-in-out 3s infinite}
+html[data-preset=embers][data-theme] .page-heading.motion-enter h1,html[data-preset=embers][data-theme] #page-title{animation:ark-enter .24s var(--ark-snap) both,ak-glitch 7.6s ease-in-out 3s infinite}
 @keyframes ak-glitch{0%,21%,100%{opacity:1;transform:none;filter:none}10.5%{opacity:.65;transform:translateX(3.75px);filter:drop-shadow(-2px 0 rgb(255 70 40/.7)) drop-shadow(2px 0 rgb(92 198 224/.5))}}
 /* 活动氛围：余烬辉光、雪雾、灰烬、火星、像素碎片 */
 .ak-glow,.ak-mist,.ak-pixels,.ak-ash{display:none}
